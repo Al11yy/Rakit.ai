@@ -20,7 +20,13 @@ import { OpenAiCompatibleClient } from './llm/openai-compatible-client'
  */
 export function createNodeHandler(env: Env): (request: Request) => Promise<Response> {
   const llmConfig = loadLlmConfig(env)
-  const app = createApp(new OpenAiCompatibleClient(llmConfig), llmConfig.timeoutMs)
+  const app = createApp(
+    new OpenAiCompatibleClient(llmConfig),
+    llmConfig.timeoutMs,
+    llmConfig.timeoutMsFinalize,
+    llmConfig.maxTokensGenerate,
+    llmConfig.maxTokensRevise,
+  )
 
   // `app.fetch` may return either synchronously or as a promise; the Node adapter's type wants
   // the promise form, so the result is wrapped rather than awaited.

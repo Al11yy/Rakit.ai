@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { projectSchema } from '@rakit/schema'
 import { fakeD1 } from '../testing/fake-d1'
 import { clientProject } from '../testing/fixtures'
+import { claimStep, getOrCreateActiveRun } from './pipeline'
 import {
   PLACEHOLDER_OWNER,
   createProject,
@@ -266,5 +267,69 @@ describe('deleteProject', () => {
     await deleteProject(db, 'p-foreign')
 
     expect(db.rows.some((r) => r.id === 'p-foreign')).toBe(true)
+  })
+
+  /**
+   * Pipeline rows belong to the project and must not outlive it. Without this, deleting and
+   * re-creating a project with the same id would inherit a stale budget and stale artifacts.
+   */
+  it('removes the project’s pipeline runs and steps along with it', async () => {
+    const db = fakeD1()
+    await createProject(db, asProject({ id: 'p-pipe' }))
+
+    await getOrCreateActiveRun(db, {
+      id: 'r-del',
+      projectId: 'p-pipe',
+      kind: 'interview',
+      promptVersion: 'v1',
+      budgetCap: 14,
+    })
+    await claimStep(db, {
+      runId: 'r-del',
+      stage: 'interview.prd-core',
+      inputHash: 'h',
+      promptVersion: 'v1',
+      owner: 'req-a',
+    })
+
+    await deleteProject(db, 'p-pipe')
+
+    expect(db.runRows).toHaveLength(0)
+    expect(db.stepRows).toHaveLength(0)
+  })
+
+  it('leaves another project’s pipeline alone', async () => {
+    const db = fakeD1()
+    await createProject(db, asProject({ id: 'p-a' }))
+    await createProject(db, asProject({ id: 'p-b' }))
+
+    await getOrCreateActiveRun(db, {
+      id: 'r-keep', projectId: 'p-b', kind: 'interview', promptVersion: 'v1', budgetCap: 14,
+    })
+
+    await deleteProject(db, 'p-a')
+
+    expect(db.runRows.map((r) => r.id)).toEqual(['r-keep'])
+  })
+
+  it('does not clear pipeline rows for an id owned by someone else', async () => {
+    // The ownership check runs first, so a foreign id exits before any cleanup. This is what
+    // stops a guessed project id from wiping another account's pipeline once Auth exists.
+    const db = fakeD1({
+      seed: [{
+        id: 'p-foreign', owner_id: 'someone-else', name: 'Bukan Punya Kita',
+        slug: 'asing', prompt: 'x', status: 'draft', document: '{}',
+        revision: 1, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+      }],
+      seedRuns: [{
+        id: 'r-foreign', project_id: 'p-foreign', kind: 'interview', status: 'running',
+        transcript_hash: 'h', prompt_version: 'v1', budget_cap: 14, budget_used: 3,
+        created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+      }],
+    })
+
+    await deleteProject(db, 'p-foreign')
+
+    expect(db.runRows.some((r) => r.id === 'r-foreign')).toBe(true)
   })
 })

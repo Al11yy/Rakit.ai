@@ -1,5 +1,6 @@
 import { projectSchema, type ParsedProject } from '@rakit/schema'
 import { conflict, databaseUnavailable, notFound } from '../errors'
+import { deletePipeline } from './pipeline'
 
 /**
  * Reads and writes for the platform `projects` table.
@@ -97,7 +98,46 @@ export async function listProjects(
     .bind(PLACEHOLDER_OWNER, limit, offset)
     .all<ProjectRow>()
 
-  return (results ?? []).map(parseRow)
+  /**
+   * Stamped with the row's revision, exactly like `getProject`.
+   *
+   * A list without it would be the one read that leaves the client unable to send a
+   * `baseRevision`: the editor's `loadProjects` fills its whole store from this call, and a
+   * project that arrives here without a revision can never be saved under the guard — the
+   * client would have nothing to assert, and every write it made would be unguarded. The
+   * asymmetry was invisible while only the single-project read existed; it is not now.
+   */
+  return (results ?? []).map((row) => ({ ...parseRow(row), revision: row.revision }))
+}
+
+/**
+ * A project together with the row's revision counter.
+ *
+ * The counter lives in a **column**, not in the document, so `getProject` — which parses the
+ * document — cannot see it. A caller that needs to compare what the client last held against
+ * what is stored needs both halves, and taking them in one read is what keeps the two from
+ * coming out of step.
+ */
+export interface ProjectWithRevision {
+  project: ParsedProject
+  revision: number
+}
+
+export async function getProjectWithRevision(
+  db: D1Database,
+  id: string,
+): Promise<ProjectWithRevision> {
+  const row = await db
+    .prepare(
+      `SELECT id, name, slug, status, document, revision, created_at, updated_at
+         FROM projects
+        WHERE id = ? AND owner_id = ?`,
+    )
+    .bind(id, PLACEHOLDER_OWNER)
+    .first<ProjectRow>()
+
+  if (row === null) throw notFound('Proyek')
+  return { project: { ...parseRow(row), revision: row.revision }, revision: row.revision }
 }
 
 export async function getProject(db: D1Database, id: string): Promise<ParsedProject> {
@@ -111,7 +151,13 @@ export async function getProject(db: D1Database, id: string): Promise<ParsedProj
     .first<ProjectRow>()
 
   if (row === null) throw notFound('Proyek')
-  return parseRow(row)
+
+  /**
+   * The revision is stamped onto every project this server reads, so a client that saves can
+   * send it straight back as `baseRevision` without a second request to learn it. It lives in a
+   * column, not in the document, so this is the read that puts the two together.
+   */
+  return { ...parseRow(row), revision: row.revision }
 }
 
 /**
@@ -174,15 +220,57 @@ export async function createProject(
  * The returned project is re-read rather than echoed, so the caller gets the server's
  * `revision` and `updated_at` rather than the values it guessed.
  */
+export interface UpsertOptions {
+  /**
+   * The revision the caller believes it is replacing, or absent to write unconditionally.
+   *
+   * **Absent is not "skip the check" by accident** — it is the contract for every caller that has
+   * no revision to state: the pipeline writing its own result, a seed, a first save of a project
+   * the client never read. A client that holds a project and wants to detect a lost update sends
+   * the revision it holds, and gets `PROJECT_STALE` instead of silently overwriting.
+   */
+  expectedRevision?: number
+}
+
+/**
+ * The revision a write produced, and whether it was refused for being stale.
+ *
+ * `stale` is a return value rather than a throwable only for the caller that wants to report it
+ * as a 409 *with* the current revision in `details`; `upsertProject` itself throws.
+ */
 export async function upsertProject(
   db: D1Database,
   project: ParsedProject,
+  options: UpsertOptions = {},
 ): Promise<ParsedProject> {
   const at = new Date().toISOString()
 
-  await db
-    .prepare(
-      `INSERT INTO projects
+  /**
+   * The revision guard is **in the SQL**, not a read followed by a write. A read-then-write would
+   * leave a window between the two in which a second tab could commit, and the guard would then
+   * approve a write over a document it never saw — which is the exact lost update `baseRevision`
+   * exists to prevent. `WHERE revision = ?` makes the comparison and the write one statement.
+   *
+   * On an absent row the `INSERT` branch is taken, and a caller that sent `baseRevision` for a
+   * row that does not exist is stale by definition: it is holding a project the server does not
+   * have.
+   */
+  const guarded = options.expectedRevision !== undefined
+
+  const statement = guarded
+    ? `INSERT INTO projects
+         (id, owner_id, name, slug, prompt, status, document, revision, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, 1, ?, ?
+        WHERE ? <= 0
+       ON CONFLICT(id) DO UPDATE SET
+         name       = excluded.name,
+         slug       = excluded.slug,
+         status     = excluded.status,
+         document   = excluded.document,
+         revision   = projects.revision + 1,
+         updated_at = excluded.updated_at
+       WHERE projects.revision = ?`
+    : `INSERT INTO projects
          (id, owner_id, name, slug, prompt, status, document, revision, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
@@ -191,20 +279,56 @@ export async function upsertProject(
          status     = excluded.status,
          document   = excluded.document,
          revision   = projects.revision + 1,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at`
+
+  /**
+   * Stripped here rather than in each caller: a project read back from `getProject` carries the
+   * `revision` stamp, and an internal caller (the pipeline) passes it straight through. Storing
+   * it would put a second, stale copy of the counter inside the document, which `parseRow` would
+   * then read back — so the document never holds it, by construction.
+   */
+  const { revision: _ignored, ...stored } = project
+
+  const bound = [
+    stored.id,
+    PLACEHOLDER_OWNER,
+    stored.name,
+    stored.slug,
+    stored.slug,
+    stored.status,
+    JSON.stringify(stored),
+    at,
+    at,
+  ]
+
+  const result = guarded
+    ? await db
+        .prepare(statement)
+        /**
+         * The `SELECT ... WHERE ? <= 0` sentinel is bound to `1`, so `? <= 0` is **false** and the
+         * INSERT half produces no row. A guarded write never creates a row: a caller asserting a
+         * revision for a row the server does not have is holding a project that no longer exists,
+         * and the correct answer is `PROJECT_STALE`, not a resurrection.
+         */
+        .bind(...bound, 1, options.expectedRevision)
+        .run()
+    : await db.prepare(statement).bind(...bound).run()
+
+  /**
+   * Zero rows changed means the guard refused: either the row exists at a different revision, or
+   * the `baseRevision` was sent for a row that does not exist at all. Both are the same verdict —
+   * the caller's copy is out of date — so both raise the same code.
+   */
+  if (guarded && (result.meta?.changes ?? 0) === 0) {
+    const current = await currentRevision(db, project.id)
+    throw conflict(
+      'PROJECT_STALE',
+      current === null
+        ? 'Proyek ini belum tersimpan di server, jadi revisi yang Anda pegang tidak berlaku.'
+        : 'Proyek ini sudah berubah sejak Anda memuatnya. Muat ulang lalu terapkan perubahan Anda lagi.',
+      { baseRevision: options.expectedRevision ?? null, currentRevision: current },
     )
-    .bind(
-      project.id,
-      PLACEHOLDER_OWNER,
-      project.name,
-      project.slug,
-      project.slug,
-      project.status,
-      JSON.stringify(project),
-      at,
-      at,
-    )
-    .run()
+  }
 
   return getProject(db, project.id)
 }
@@ -249,4 +373,14 @@ export async function deleteProject(db: D1Database, id: string): Promise<void> {
   if ((owned.meta?.changes ?? 0) === 0) return
 
   await db.prepare('DELETE FROM project_revisions WHERE project_id = ?').bind(id).run()
+
+  /**
+   * The pipeline goes with the project, for the same reason the revisions do.
+   *
+   * Reached only after the ownership delete reported a change, so an id belonging to someone
+   * else cannot clear another account's pipeline. A failure here leaves orphan pipeline rows
+   * rather than resurrecting the project — the project is already gone, and a retry of the
+   * delete is a no-op — which is the safe direction for this cleanup to fail in.
+   */
+  await deletePipeline(db, id)
 }

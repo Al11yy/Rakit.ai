@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { idSchema } from './ids'
 
 /**
  * `TextEncoder`, declared locally rather than pulled in from a lib.
@@ -49,10 +50,22 @@ export const INTERVIEW_LIMITS = {
    * seam.
    *
    * This bounds ONE TRANSCRIPT, not one user. A client can start a new interview and get a fresh
-   * 6. There is no per-user, per-IP or per-account rate limit in this feature and none may be
+   * No per-user, per-IP or per-account rate limit exists in this feature and none may be
    * claimed — the real containment is `FEATURE_GENERATE_ENABLED`.
+   *
+   * **Raised from 6 to 14 for the staged finalisation (P0-4).** Under the one-call design, 6
+   * covered five question rounds plus one whole-PRD finalisation. The finalisation is now three
+   * separate paid stages — `prd-core`, `prd-supplement`, `diagram` — because a single call asking
+   * for the entire PRD plus a Mermaid diagram kept hitting the provider's ~57 s gateway wall. One
+   * call became three smaller ones, and the ceiling had to move with it or the interview would
+   * run out of calls before it could produce a PRD.
+   *
+   * The breakdown at 14: at most 5 question rounds + 3 finalisation stages + 6 retries. Retries
+   * are manual, capped at 2 per stage, and only succeed while the *reserve* for the stages still
+   * ahead is intact — so 14 is a ceiling, not an allowance a run is expected to spend. A happy
+   * path uses 5 + 3 = 8.
    */
-  maxProviderCalls: 6,
+  maxProviderCalls: 14,
 
   /**
    * A sub-limit, not a second budget: how many *question* turns the transcript may hold.
@@ -152,6 +165,85 @@ const EDGE = new RegExp(
 /** Label text inside node brackets: no angle brackets, no braces, no control characters. */
 const LABEL_SAFE = /^[^<>{}`$\\]*$/
 
+/**
+ * `subgraph` / `end`: permitted as *structure*, with their own narrow grammar.
+ *
+ * This is the one place the allowlist is widened, and it is widened as little as possible. A
+ * subgraph carries nothing but a title, and `end` carries nothing at all, so neither can express
+ * anything the grammar did not already admit — the nodes and edges between them still go through
+ * `NODE`/`EDGE` and the label scan exactly as before. Nothing is loosened for any other line.
+ *
+ * Mermaid's own syntax permits `subgraph id [title]`; the bracket form is accepted so a model
+ * writing idiomatic Mermaid is not refused for a typographic preference, but its inner text is
+ * checked with `LABEL_SAFE` like every other label rather than waved through.
+ *
+ * Why this was worth widening at all: the prompt forbade subgraphs and the model emitted them
+ * anyway, and a refusal here is not free. The provider call already succeeded and was paid for,
+ * the client rendered a PRD from the *unvalidated* answer, and `persistInterview` then PUT a
+ * project with no brief — a diagram-syntax quibble became "the PRD was silently not saved".
+ * A rule the model cannot be relied upon to follow is the wrong place to put the boundary; the
+ * boundary belongs at what the renderer can safely receive.
+ */
+const SUBGRAPH_KEYWORD = 'subgraph'
+const SUBGRAPH_TITLE_MAX = 120
+/** Characters a subgraph title may not contain. Same spirit as `LABEL_SAFE`, plus brackets. */
+const SUBGRAPH_TITLE_UNSAFE = /[<>[\]{}`$\\"]/
+/**
+ * A URI scheme inside a title.
+ *
+ * A bare title is rendered as text and `javascript:` in it is inert today, so this is not the
+ * line that stops execution — `click` is. It is refused anyway because the title is model
+ * authored, and a label the model can choose is not the place to rely on a renderer never
+ * turning text into a link. Cheap to exclude, and it keeps the grammar's promise absolute:
+ * nothing in this document can name a scheme.
+ */
+const SUBGRAPH_TITLE_SCHEME = /(?:javascript|vbscript|data)\s*:/i
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+/** `end` on its own, which is the only closing form Mermaid accepts. */
+const SUBGRAPH_END = /^end$/
+
+const isSubgraphOpen = (line: string): boolean => /^subgraph\b/.test(line)
+
+/**
+ * `subgraph <title>` / `subgraph <id> [<title>]`, or the reason it is not that.
+ *
+ * Written as code rather than one dense regex on purpose: the character exclusions and the
+ * bracket-label alternative are each simpler to verify here than inside a single pattern where a
+ * misplaced escape silently widens the class.
+ */
+function parseSubgraphOpen(line: string): { ok: true } | { ok: false; reason: string } {
+  const rest = line.slice(SUBGRAPH_KEYWORD.length).trim()
+
+  if (rest === '') {
+    return { ok: false, reason: 'subgraph harus punya judul' }
+  }
+
+  const bracketed = new RegExp(`^(${NODE_ID})\\s*\\[([^\\]]*)\\]$`).exec(rest)
+  if (bracketed !== null) {
+    const inner = bracketed[2] ?? ''
+    if (inner !== '' && !LABEL_SAFE.test(inner)) {
+      return { ok: false, reason: 'label berisi karakter yang tidak diizinkan' }
+    }
+    return { ok: true }
+  }
+
+  if (new RegExp(`^${NODE_ID}$`).test(rest)) {
+    return { ok: true }
+  }
+
+  if (rest.length > SUBGRAPH_TITLE_MAX) {
+    return { ok: false, reason: `judul subgraph melebihi ${SUBGRAPH_TITLE_MAX} karakter` }
+  }
+  if (SUBGRAPH_TITLE_UNSAFE.test(rest) || CONTROL_CHARS.test(rest)) {
+    return { ok: false, reason: 'judul subgraph berisi karakter yang tidak diizinkan' }
+  }
+  if (SUBGRAPH_TITLE_SCHEME.test(rest)) {
+    return { ok: false, reason: 'judul subgraph memuat skema URI' }
+  }
+
+  return { ok: true }
+}
+
 export interface MermaidRejection {
   /** 1-based, counting every line so the number matches what a reader sees. 0 = whole-source. */
   line: number
@@ -190,6 +282,17 @@ export function validateMermaid(source: string): MermaidRejection | null {
   }
 
   let sawHeader = false
+  /**
+   * Open subgraph depth.
+   *
+   * Tracked rather than derived from a line count because an unclosed subgraph is a diagram the
+   * renderer will reject at draw time, and a model that forgets `end` is exactly the failure mode
+   * this grammar exists to catch before it reaches the browser.
+   *
+   * `depth` is checked *after* the loop as well as inside it: an `end` with no opening is refused
+   * where it appears, and an opening with no `end` is refused at the end.
+   */
+  let subgraphDepth = 0
 
   for (const [index, rawLine] of lines.entries()) {
     const line = rawLine.trim()
@@ -209,8 +312,35 @@ export function validateMermaid(source: string): MermaidRejection | null {
     if (line === '---') {
       return { line: lineNo, reason: 'front matter YAML tidak diizinkan', excerpt: excerpt(line) }
     }
+    /**
+     * Styling and scripting directives, refused by name.
+     *
+     * The grammar would refuse every one of these as off-grammar anyway, so this is not what
+     * enforces them — it makes the refusal legible, and it pins the boundary next to the one
+     * line that *is* being widened. `subgraph` is the only keyword this change admits; `style`,
+     * `classDef`, `class`, `linkStyle` and `click` remain refused, and a test asserts each so a
+     * future widening has to delete a check rather than merely forget one.
+     *
+     * `class` is matched with `\b` so it does not swallow `classDef`, and both are listed so the
+     * message names the keyword the model actually used.
+     */
+    if (/^(style|classDef|class|linkStyle)\b/.test(line)) {
+      return {
+        line: lineNo,
+        reason: 'perintah gaya diagram tidak diizinkan',
+        excerpt: excerpt(line),
+      }
+    }
     if (/^click\b/i.test(line)) {
       return { line: lineNo, reason: 'perintah "click" tidak diizinkan', excerpt: excerpt(line) }
+    }
+    /**
+     * A line that opens with `<` is markup, not diagram syntax: no permitted shape starts with
+     * one. Stated separately from the grammar fallthrough so an HTML attempt reads as HTML in
+     * the log rather than as "baris tidak sesuai grammar".
+     */
+    if (line.startsWith('<')) {
+      return { line: lineNo, reason: 'tag HTML tidak diizinkan', excerpt: excerpt(line) }
     }
 
     if (!sawHeader) {
@@ -222,6 +352,35 @@ export function validateMermaid(source: string): MermaidRejection | null {
         }
       }
       sawHeader = true
+      continue
+    }
+
+    /**
+     * Subgraph structure, before nodes and edges.
+     *
+     * `subgraph` would otherwise be refused as an off-grammar line, which is precisely the
+     * failure that made a paid call unsaveable. Both keywords are matched whole — `subgraphs`
+     * and `ending` are not these keywords — so the widening cannot be used as a prefix to slip
+     * a different directive past the first-character check.
+     */
+    if (isSubgraphOpen(line)) {
+      const opened = parseSubgraphOpen(line)
+      if (!opened.ok) {
+        return { line: lineNo, reason: opened.reason, excerpt: excerpt(line) }
+      }
+      subgraphDepth += 1
+      continue
+    }
+
+    if (SUBGRAPH_END.test(line)) {
+      if (subgraphDepth === 0) {
+        return {
+          line: lineNo,
+          reason: '"end" tanpa subgraph yang dibuka',
+          excerpt: excerpt(line),
+        }
+      }
+      subgraphDepth -= 1
       continue
     }
 
@@ -256,6 +415,16 @@ export function validateMermaid(source: string): MermaidRejection | null {
 
   if (!sawHeader) {
     return { line: 1, reason: 'diagram kosong', excerpt: '' }
+  }
+
+  /**
+   * An opening with no `end` leaves the diagram unterminated.
+   *
+   * Reported against the last line rather than the opening one: the reader's eye goes to where
+   * the source ran out, and that is where the missing `end` belongs.
+   */
+  if (subgraphDepth > 0) {
+    return { line: lines.length, reason: 'subgraph tidak ditutup dengan "end"', excerpt: '' }
   }
 
   return null
@@ -369,10 +538,25 @@ export const interviewPrdSchema = z.object({
     .default([]),
 })
 
-/** The brief that rides on a project. `updatedAt` is server-owned by convention. */
+/**
+ * The brief that rides on a project. `updatedAt` is server-owned by convention.
+ *
+ * `mermaid` is **optional**, and that is a cost decision rather than a loosening of the grammar.
+ * The diagram and the PRD are produced by the same paid call, but they are not equally valuable:
+ * eight sections of requirements are the deliverable, and a diagram is a rendering of them. When
+ * the model answered with a complete PRD and an off-grammar diagram, validating them as one unit
+ * threw both away and made the user pay again for a brief they had already bought — the failure
+ * recorded in the interview log as `interview.output.invalid` on path `mermaid`, with a full PRD
+ * beside it.
+ *
+ * A *present* diagram is still held to the full grammar here. What changed is that its absence is
+ * a valid brief, so the service can keep the PRD and say plainly that the diagram was dropped.
+ * The renderer keeps its own check (`MermaidDiagram`), which is the layer that must never be
+ * skippable: this schema decides what is *stored*, that one decides what is *drawn*.
+ */
 export const interviewBriefSchema = z.object({
   prd: interviewPrdSchema,
-  mermaid: mermaidSourceSchema,
+  mermaid: mermaidSourceSchema.optional(),
 })
 
 export type InterviewPrd = z.infer<typeof interviewPrdSchema>
@@ -453,10 +637,19 @@ const questionsBranch = z.object({
   understood: trimmed(INTERVIEW_LIMITS.maxUnderstoodChars).optional(),
 })
 
+/**
+ * The final branch.
+ *
+ * `mermaid` is optional here for the same cost reason as `interviewBriefSchema.mermaid`: the PRD
+ * and the diagram arrive in one paid answer, and a diagram the grammar refuses must not take the
+ * eight sections of requirements down with it. A *present* diagram is still held to the full
+ * allowlist — what changed is that its absence is an acceptable final answer rather than a
+ * discardable one. The model is still asked for it; the schema no longer makes its absence fatal.
+ */
 const finalBranch = z.object({
   mode: z.literal('final'),
   prd: interviewPrdSchema,
-  mermaid: mermaidSourceSchema,
+  mermaid: mermaidSourceSchema.optional(),
   understood: trimmed(INTERVIEW_LIMITS.maxUnderstoodChars).optional(),
 })
 
@@ -532,6 +725,65 @@ export const SKIPPED_ANSWER = 'terserah'
 export type InterviewTurn = z.infer<typeof interviewTurnSchema>
 
 /**
+ * The transcript as it is *stored on a project*, so a refresh does not lose the interview.
+ *
+ * Deliberately a narrower shape than the editor's in-memory `InterviewState`: this is the part
+ * that cannot be re-derived, and everything else is either cosmetic (`drafts` — half-typed
+ * answers are not worth a write) or server-owned (`budget`, which `usedBudget` recomputes from
+ * `turns`/`revisions`/`brief` rather than trusting a stored counter).
+ *
+ * `questions` and `understood` are kept because they are the model's last unanswered round: they
+ * cost a provider call to produce, and re-deriving them would mean spending a second one just to
+ * redraw the screen after a refresh. They are bounded exactly like the envelope's own branch, so
+ * a stored transcript cannot carry a payload the live path would have rejected.
+ *
+ * Bounded by `maxTurns` for `turns`, which is what keeps the whole document inside the 32 kB body
+ * limit: 5 turns of 240 + 1000 characters plus an idea is comfortably under it.
+ */
+export const interviewTranscriptSchema = z.object({
+  /** The opening idea, verbatim. The server re-validates its bounds on every turn anyway. */
+  idea: z.string(),
+  turns: z.array(interviewTurnSchema).max(INTERVIEW_LIMITS.maxTurns),
+  /** The unanswered round currently on screen. Empty once the brief is final. */
+  questions: z
+    .array(singleLine(INTERVIEW_LIMITS.maxQuestionChars))
+    .max(INTERVIEW_LIMITS.maxQuestionsPerRound)
+    .default([]),
+  understood: trimmed(INTERVIEW_LIMITS.maxUnderstoodChars).optional(),
+  /** Revision turns already completed, so `usedBudget` can price the next one after a reload. */
+  revisions: z.number().int().min(0).max(INTERVIEW_LIMITS.maxRevisions).default(0),
+  /**
+   * Paid calls that produced no turn, persisted so a reload cannot refund them.
+   *
+   * Stored rather than recomputed because there is nothing to recompute it from: a failed call
+   * leaves no trace in the items above, and that absence is exactly what let the counter drift
+   * below the provider's bill across a refresh. Bounded by the budget itself — a transcript
+   * claiming more failed calls than the whole allowance never gets to spend anything.
+   */
+  failedCalls: z.number().int().min(0).max(INTERVIEW_LIMITS.maxProviderCalls).default(0),
+  /**
+   * The project this transcript belongs to, once the server has named one.
+   *
+   * Absent on a transcript written before this field existed, and on the very first round of a
+   * session — the server mints an id for a request that does not carry one, so the *stored*
+   * transcript is the only durable record of which row a session was attached to.
+   *
+   * It is stored for one reason: `restoreInterview` rebuilds the panel from this row after a
+   * refresh, and the staged finalisation addresses the project by id in its *path*. Without this
+   * field the client would recover the transcript, recover the brief, and still have no id to
+   * advance — so a refresh mid-finalisation would leave the run unresumable until the user
+   * switched projects and back, which happens to reload the id from somewhere else.
+   *
+   * `idSchema` rather than a bare string: this value is interpolated into a URL by both the
+   * editor and, indirectly, the orchestrator's own path parsing. Bound here so a malformed id
+   * fails on write rather than producing a 404 nobody can explain.
+   */
+  projectId: idSchema.optional(),
+})
+
+export type InterviewTranscript = z.infer<typeof interviewTranscriptSchema>
+
+/**
  * The budget, as one number.
  *
  * It replaces a `{ questionCalls, finalizeCalls }` pair whose `finalizeCalls` was capped at 1.
@@ -548,6 +800,8 @@ export interface InterviewBudget {
   revisions: number
   /** 1 if a brief already exists from a previous finalisation, else 0. */
   finalized: number
+  /** Calls that reached the provider and produced nothing usable. Paid, but untraceable as turns. */
+  failedCalls: number
   /** The sum. This is what `maxProviderCalls` is compared against. */
   spent: number
   remaining: number
@@ -569,13 +823,28 @@ export function usedBudget(
   turns: readonly InterviewTurn[],
   revisions: number,
   finalized: boolean,
+  /**
+   * Calls that reached the provider and produced nothing usable.
+   *
+   * They cost real money, so a transcript that paid for them must not be able to describe itself
+   * as having spent less. Without this the counter was a count of *successes* wearing the name of
+   * a budget, and the failure it allowed is in the interview log: two finalisations on
+   * consecutive requests both answered `providerStatus: 504`, both charged, with `spent` still
+   * reading 4 — so the guard that is supposed to bound spending never saw a call it could stop.
+   *
+   * Clamped like `revisions`: this is client-supplied arithmetic, and a negative or fractional
+   * count should produce a sane number rather than a nonsense one.
+   */
+  failedCalls = 0,
 ): InterviewBudget {
   const revisionCount = Math.max(0, Math.trunc(revisions))
-  const spent = turns.length + revisionCount + (finalized ? 1 : 0)
+  const failedCount = Math.max(0, Math.trunc(failedCalls))
+  const spent = turns.length + revisionCount + (finalized ? 1 : 0) + failedCount
   return {
     questionTurns: turns.length,
     revisions: revisionCount,
     finalized: finalized ? 1 : 0,
+    failedCalls: failedCount,
     spent,
     remaining: Math.max(0, INTERVIEW_LIMITS.maxProviderCalls - spent),
   }
@@ -609,6 +878,13 @@ export interface InterviewInput {
   revisions: number
   /** True when this turn is itself a revision (carries `brief` + `instruction`). */
   isRevision: boolean
+  /**
+   * Provider calls this transcript has already paid for that produced no usable turn.
+   *
+   * Defaults to 0 so every existing caller keeps its behaviour. See `usedBudget` for why a
+   * *failed* call has to occupy the budget even though it leaves no turn behind.
+   */
+  failedCalls?: number
 }
 
 export type InterviewInputResult =
@@ -692,7 +968,12 @@ export function checkInterviewInput(input: InterviewInput): InterviewInputResult
    * the revision that should have been refused (5 + 1 + 1 = 7 > 6) was allowed, buying a seventh
    * provider call.
    */
-  const budget = usedBudget(input.turns, input.revisions, input.isRevision)
+  const budget = usedBudget(
+    input.turns,
+    input.revisions,
+    input.isRevision,
+    input.failedCalls ?? 0,
+  )
 
   if (input.revisions > INTERVIEW_LIMITS.maxRevisions) {
     // A count bomb, not a cost problem: the budget check below would catch a real overspend, but

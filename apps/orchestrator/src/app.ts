@@ -8,6 +8,38 @@ import type { LlmClient } from './llm/client'
 import type { Env } from './config'
 
 /**
+ * What every handler and middleware can read off the context.
+ *
+ * `requestId` is the one piece of request-scoped state this app carries. It exists so a
+ * provider failure logged deep in the adapter can be joined to the `request` line that opened
+ * the request — before this, the two had no common field and a timeout could not be traced
+ * back to the call that caused it.
+ */
+export type AppEnv = { Bindings: Env; Variables: { requestId: string } }
+
+/**
+ * The shape of a 422's `details`, reduced to what is safe and useful in a log line.
+ *
+ * Both producers (`ModelOutputError` and `RevisionConflictError`) carry an array of
+ * `{ path, message }`. The messages are written by `toIssues` and are either a Zod constraint or
+ * a whitelist rejection — a path and the offending `kind`, never the model's prose. Logging them
+ * is what turns "generate returned 422" into "block 2 on screen 0 used an unlisted kind".
+ *
+ * Defensive about the shape on purpose: `details` is typed `unknown` on the envelope, and a
+ * future 422 that carries something else must not crash the error handler — a logger that throws
+ * would replace a 422 with a 500, which is a worse bug than the one being diagnosed.
+ */
+function summariseIssues(details: unknown): { path: string; message: string }[] | undefined {
+  if (!Array.isArray(details)) return undefined
+  return details.flatMap((issue) => {
+    if (typeof issue !== 'object' || issue === null) return []
+    const { path, message } = issue as { path?: unknown; message?: unknown }
+    if (typeof path !== 'string' || typeof message !== 'string') return []
+    return [{ path, message }]
+  })
+}
+
+/**
  * Body limit, in bytes. 32 kB, the same cap Express had.
  *
  * Hono's `bodyLimit` refuses an oversized body before it is read into memory, which is the
@@ -19,8 +51,24 @@ const BODY_LIMIT_BYTES = 32 * 1024
  * `timeoutMs` is optional so production callers keep the configured default, while a test
  * can run the deadline in milliseconds rather than waiting out the real 60 s.
  */
-export function createApp(client: LlmClient, timeoutMs?: number): Hono<{ Bindings: Env }> {
-  const app = new Hono<{ Bindings: Env }>()
+export function createApp(
+  client: LlmClient,
+  timeoutMs?: number,
+  /**
+   * The longer deadline for an interview finalisation. Optional for the same reason as
+   * `timeoutMs`: existing callers and every route test keep the single-deadline behaviour they
+   * were written against, and omitting it falls back to `timeoutMs`.
+   */
+  timeoutMsFinalize?: number,
+  /**
+   * Output ceilings. Optional and defaulted in `createRouter`, so every existing caller — the
+   * Worker, the Node dev server, and every test that builds an app with one argument — keeps the
+   * literals it was written against.
+   */
+  maxTokensGenerate?: number,
+  maxTokensRevise?: number,
+): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
 
   /**
    * CORS, first, before anything that could fail.
@@ -160,15 +208,24 @@ export function createApp(client: LlmClient, timeoutMs?: number): Hono<{ Binding
 
   /**
    * Request id and one log line per request, matching the previous middleware.
+   *
+   * The id is also stored on the context, so the router can hand it to the provider adapter and
+   * the adapter's `llm.*` lines carry the same value. It stays out of the response body: the
+   * envelope contract is `{ data, error }` and nothing else, and a new field there would be an
+   * API change for a debugging aid. The `x-request-id` header is the client-visible channel.
    */
   app.use('*', async (c, next) => {
     const id = requestId()
+    c.set('requestId', id)
     c.header('x-request-id', id)
     logger.info('request', { id, method: c.req.method, path: c.req.path })
     await next()
   })
 
-  app.route('/api/v1', createRouter(client, timeoutMs))
+  app.route(
+    '/api/v1',
+    createRouter(client, timeoutMs, timeoutMsFinalize, maxTokensGenerate, maxTokensRevise),
+  )
 
   /**
    * One error handler for the whole app.
@@ -179,8 +236,35 @@ export function createApp(client: LlmClient, timeoutMs?: number): Hono<{ Binding
    */
   app.onError((error, c) => {
     const apiError = toApiError(error)
+
+    /**
+     * A 422 is a client-visible verdict on the model's answer, and it used to leave no trace.
+     *
+     * The log below was gated on `>= 500`, so `INVALID_SCHEMA` and `REVISION_DROPPED_DATA` —
+     * the two failures that are *about the output* — were the only ones an operator could not
+     * investigate. The response carries `details` to the browser, but the browser is not where
+     * an investigation starts: by the time someone asks "why did generate 422", the tab is
+     * closed and the answer is already gone.
+     *
+     * `warn`, not `error`: the request was fine and retrying may succeed, which is the same
+     * reasoning that made the status 422 rather than 500 (`errors.ts`). What is logged is
+     * `paths` and `codes` only — never the model's text, which is the same rule `parseEnvelope`
+     * already follows for `llm.output.invalid`.
+     */
+    if (apiError.httpStatus === 422) {
+      logger.warn('request.unprocessable', {
+        id: c.get('requestId') ?? null,
+        code: apiError.apiError.code,
+        message: apiError.apiError.message,
+        issues: summariseIssues(apiError.apiError.details),
+      })
+    }
+
     if (apiError.httpStatus >= 500) {
       logger.error('request.failed', {
+        // `?? null` because a failure raised by middleware that runs *before* the id line —
+        // the CORS preflight, the content-type guard — has no id set yet.
+        id: c.get('requestId') ?? null,
         code: apiError.apiError.code,
         message: apiError.apiError.message,
         /**

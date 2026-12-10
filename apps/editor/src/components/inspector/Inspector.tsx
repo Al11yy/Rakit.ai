@@ -27,6 +27,13 @@ export function Inspector() {
   const project = useBuilder((s) => s.activeProject())
   const selectedBlockId = useBuilder((s) => s.selectedBlockId)
   const updateBlock = useBuilder((s) => s.updateBlock)
+  /**
+   * Locked while a staged generation runs: the panel is the one place that writes to the node
+   * tree directly, so it is disabled for the duration of the run rather than merely ignored —
+   * an edit that silently does nothing is indistinguishable from a broken panel, while a greyed
+   * control with a stated reason is not.
+   */
+  const locked = useBuilder((s) => s.stagedGeneration.state === 'running')
 
   // Both guards are needed: with no project there is no node tree to inspect, and `App` only
   // reaches this component once a project exists — the check keeps the component honest on its
@@ -56,12 +63,21 @@ export function Inspector() {
         </button>
       </div>
 
-      <div className="border-b border-rule bg-ok-bg px-4 py-2.5">
-        <p className="text-meta leading-5 text-ok-ink">
-          <span className="font-semibold">Tanpa AI.</span> Perubahan di panel ini langsung
-          diterapkan ke pohon data dan disimpan, jadi tetap bekerja saat model tidak dapat
-          dihubungi.
-        </p>
+      <div
+        className={`border-b border-rule px-4 py-2.5 ${locked ? 'bg-warn-bg' : 'bg-ok-bg'}`}
+      >
+        {locked ? (
+          <p className="text-meta leading-5 text-warn-ink">
+            <span className="font-semibold">Dikunci.</span> Aplikasi sedang dibangun; suntingan
+            dibuka kembali setelah selesai.
+          </p>
+        ) : (
+          <p className="text-meta leading-5 text-ok-ink">
+            <span className="font-semibold">Tanpa AI.</span> Perubahan di panel ini langsung
+            diterapkan ke pohon data dan disimpan, jadi tetap bekerja saat model tidak dapat
+            dihubungi.
+          </p>
+        )}
       </div>
 
       {!block ? (
@@ -92,6 +108,7 @@ export function Inspector() {
             <input
               id="block-title"
               value={block.title ?? ''}
+              disabled={locked}
               onChange={(e) => updateBlock(block.id, { title: e.target.value })}
               className="w-full rounded-md border border-rule-strong bg-ground px-2.5 py-2 text-body text-ink focus:border-action focus:outline-none"
             />
@@ -107,6 +124,7 @@ export function Inspector() {
             <textarea
               id="block-body"
               rows={2}
+              disabled={locked}
               value={block.body ?? ''}
               onChange={(e) => updateBlock(block.id, { body: e.target.value })}
               className="w-full resize-none rounded-md border border-rule-strong bg-ground px-2.5 py-2 text-body leading-5 text-ink focus:border-action focus:outline-none"
@@ -127,6 +145,7 @@ export function Inspector() {
                     onClick={() =>
                       updateBlock(block.id, { accent: a.id === 'default' ? undefined : a.id })
                     }
+                    disabled={locked}
                     aria-pressed={on}
                     title={a.label}
                     className={`press flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[11.5px] font-medium ${

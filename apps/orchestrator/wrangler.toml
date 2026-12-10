@@ -53,6 +53,10 @@ LLM_KITA_BASE_URL = "https://api.llm-kita.com/api/v1"
 # and was never a real model id.
 LLM_KITA_MODEL = "gpt-6-luna"
 LLM_TIMEOUT_MS = "60000"
+# A finalisation asks for a whole PRD (up to 6 000 tokens) and timed out at 60 s in practice,
+# while the question round that preceded it succeeded — the same client, model and URL. This is
+# the deadline for finishing turns only; `/generate`, `/revise` and question rounds keep 60 s.
+LLM_TIMEOUT_MS_FINALIZE = "150000"
 LLM_MAX_TOKENS_GENERATE = "8000"
 LLM_MAX_TOKENS_REVISE = "12000"
 

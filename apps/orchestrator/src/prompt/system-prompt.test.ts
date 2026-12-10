@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ACCENT_VALUES, LIMITS, WHITELISTED_KINDS } from '@rakit/schema'
+import { ACCENT_VALUES, LIMITS, WHITELISTED_KINDS, llmProjectSchemaWithUniqueScreens } from '@rakit/schema'
 import { buildGenerateMessage, buildReviseMessage, buildSystemPrompt, EXAMPLE_RESPONSE } from './system-prompt'
 
 /**
@@ -102,6 +102,54 @@ describe('buildSystemPrompt', () => {
     for (const block of example.screens.flatMap((s) => s.blocks)) {
       if (block.accent !== undefined) expect(block.kind).toBe('stat')
     }
+  })
+
+  /**
+   * `rows` is the field the preview now renders as table content. The example has to carry it,
+   * because the model copies the example far more reliably than it follows a sentence — and an
+   * example without `rows` would produce tables that render empty.
+   */
+  it('shows an example that fills rows on its table block', () => {
+    const example = JSON.parse(EXAMPLE_RESPONSE) as {
+      screens: { blocks: { kind: string; rows?: string[][] }[] }[]
+    }
+
+    const table = example.screens
+      .flatMap((s) => s.blocks)
+      .find((b) => b.kind === 'table')
+
+    expect(table).toBeDefined()
+    expect(table?.rows?.length).toBeGreaterThan(0)
+    for (const row of table?.rows ?? []) {
+      expect(row.every((cell) => typeof cell === 'string')).toBe(true)
+    }
+  })
+
+  it('puts rows only on a table block, matching the schema rule', () => {
+    const example = JSON.parse(EXAMPLE_RESPONSE) as {
+      screens: { blocks: { kind: string; rows?: string[][] }[] }[]
+    }
+
+    for (const block of example.screens.flatMap((s) => s.blocks)) {
+      if (block.rows !== undefined) expect(block.kind).toBe('table')
+    }
+  })
+
+  /**
+   * The example is not merely shown — it is JSON the model will imitate, so it must satisfy the
+   * same validator the model's own answer faces. Parsing it here means a schema change that the
+   * example did not follow fails in CI rather than in a generation the user paid for.
+   */
+  it('shows an example the real contract accepts', () => {
+    const example = JSON.parse(EXAMPLE_RESPONSE)
+    expect(llmProjectSchemaWithUniqueScreens.safeParse(example).success).toBe(true)
+  })
+
+  it('instructs the model to fill rows on every table block', () => {
+    const prompt = buildSystemPrompt()
+    expect(prompt).toContain('"rows"')
+    expect(prompt).toContain(String(LIMITS.maxBlockRows))
+    expect(prompt).toContain(String(LIMITS.maxCellLength))
   })
 
   it('shows an example free of server-owned fields, so it cannot be copied', () => {

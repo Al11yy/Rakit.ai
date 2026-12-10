@@ -63,11 +63,29 @@ describe('buildInterviewSystemPrompt', () => {
     expect(prompt).toContain('assumptions')
   })
 
+  /**
+   * The prompt and the grammar must agree about what is forbidden.
+   *
+   * They disagreed once: the prompt banned `subgraph` while the model kept emitting it, and the
+   * cost of that disagreement was a paid call whose answer could not be saved. `subgraph` is now
+   * permitted by both, so it is asserted as *allowed* rather than removed from the list — a
+   * future edit that re-bans it in the prompt would break the validator's contract silently
+   * otherwise.
+   */
   it('states the Mermaid prohibitions', () => {
     const prompt = buildInterviewSystemPrompt()
-    for (const forbidden of ['%%{', 'click', '---', 'subgraph', 'style', 'classDef']) {
+    for (const forbidden of ['%%{', 'click', '---', 'style', 'classDef', 'class', 'linkStyle']) {
       expect(prompt).toContain(forbidden)
     }
+  })
+
+  it('permits subgraph and states that it must be closed with end', () => {
+    const prompt = buildInterviewSystemPrompt()
+    expect(prompt).toContain('subgraph')
+    expect(prompt).toContain('end')
+    // It must not appear on the DILARANG line, which is the one the model is told to obey.
+    const prohibitions = prompt.split('\n').find((line) => line.includes('DILARANG')) ?? ''
+    expect(prohibitions).not.toContain('subgraph')
   })
 
   it('prohibits entities from carrying SQL types', () => {

@@ -7,6 +7,17 @@
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
+import { assertSafeToDrive } from './smoke-guard.mjs'
+
+/**
+ * This script presses "Generate PRD" — a paid provider call — against whatever is on :5180.
+ *
+ * It used to do so with no guard, which was safe only for as long as the flag happened to be off.
+ * The moment `FEATURE_GENERATE_ENABLED=true` was left in `.env` for an E2E session, running
+ * `npm run smoke` spent real quota without saying so. The guard below asks the server which
+ * provider it is pointed at and refuses to drive a stack wired to the real thing.
+ */
+const target = await assertSafeToDrive({ baseUrl: 'http://localhost:5180' })
 
 mkdirSync('tools/shots', { recursive: true })
 

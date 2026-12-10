@@ -24,6 +24,16 @@
 export const projectId = (): string => `p-${crypto.randomUUID()}`
 
 /**
+ * Server-generated pipeline run id.
+ *
+ * The `r-` prefix matches the shape `0003_pipeline.sql` documents and satisfies `idSchema`
+ * (`^[A-Za-z0-9_.:-]+$`), so a run id is recognisable in a log without being mistakable for a
+ * project id. Generated rather than accepted from the client for the same reason as `projectId`:
+ * an id the client chooses is an id two tabs can both claim.
+ */
+export const runId = (): string => `r-${crypto.randomUUID()}`
+
+/**
  * Short correlation id for logs.
  *
  * Eight hex characters: enough to follow one request through a log, not a security token.

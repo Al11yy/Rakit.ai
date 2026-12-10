@@ -66,7 +66,9 @@ salah satu dari dua ini — pilih tepat satu, jangan pernah mencampurnya:
 - Maksimum ${limits.maxMermaidLines} baris dan ${limits.maxMermaidChars} karakter.
 - Label dalam Bahasa Indonesia. Keputusan memakai kurung kurawal: G{Bayar sekarang?}
 - Simpul sederhana: A[Buka aplikasi] --> B[Dashboard]
-- DILARANG: "%%{", "click", front matter "---", subgraph, style, classDef, tag HTML apa pun.
+- Boleh dikelompokkan dengan "subgraph <judul>" dan ditutup "end". Setiap subgraph wajib
+  punya "end"; jangan pernah membuka subgraph tanpa menutupnya.
+- DILARANG: "%%{", "click", front matter "---", style, classDef, class, linkStyle, tag HTML.
 - Satu alur utama saja, sekitar 10–15 simpul.
 
 ## Bahasa

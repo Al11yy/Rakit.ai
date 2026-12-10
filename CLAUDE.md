@@ -19,8 +19,12 @@ Workers (Hono) with D1 persistence: projects are created, read, updated and dele
 - **Generate and revise are verified end-to-end against the real provider** (`gpt-6-luna`),
   not only against the fake LLM. The pipeline is prompt → LLM-Kita → JSON extraction → Zod
   validation → D1 → editor.
-- **288 unit tests across 17 files** pass (`231` orchestrator + `34` schema + `23` editor),
+- **683 unit tests across 26 files** pass (`388` orchestrator + `139` schema + `156` editor),
   and `npm run typecheck` is clean in all three workspaces.
+- The **AI Chief of Staff** (roadmap step 3) and its **PRD + Mermaid** output (step 4) are
+  built: `POST /api/v1/interview`, the transcript and brief contract in `packages/schema`,
+  the `Rancangan` view, and a lazy-loaded, sanitised diagram. The brief can be bridged into
+  `/generate` (`runGenerationFromBrief`), so a PRD drives the schema on the same project id.
 - Still absent by design: auth, and real per-project provisioning. Publish remains a
   simulation. Do not assume a file exists — verify with glob/grep before citing a path.
 
@@ -108,7 +112,7 @@ code run on both runtimes without a `nodejs_compat` polyfill.
 
 | What is built | Evidence |
 |---------------|----------|
-| Editor UI, 2 views (editor / skema) + zero-project empty state | `apps/editor/src/components/`, `src/components/views/EmptyState.tsx` |
+| Editor UI, 3 views (rancangan / editor / skema) + zero-project empty state | `apps/editor/src/components/`, `src/components/views/` |
 | Component whitelist + Zod contract | `packages/schema/src/contract.ts` |
 | Orchestrator HTTP surface (Hono) | `apps/orchestrator/src/routes/` |
 | LLM provider seam (OpenAI-compatible) | `apps/orchestrator/src/llm/` |
@@ -118,14 +122,15 @@ code run on both runtimes without a `nodejs_compat` polyfill.
 | Editor persistence (load on mount, save on edit) | `apps/editor/src/store/useBuilder.ts` |
 | CORS allowlist, enforced at the worker entry | `apps/orchestrator/src/cors.test.ts`, `src/worker.test.ts` |
 | Generate + revise verified E2E on `gpt-6-luna` | `services/generation.ts`, `llm/openai-compatible-client.ts` |
-| Unit tests (288 across 17 files) | `**/*.test.ts` |
+| AI Chief of Staff: interview turns, transcript, brief | `services/interview.ts`, `routes/index.ts` (`POST /interview`), `packages/schema/src/interview.ts` |
+| PRD + Mermaid output, sanitised and lazily rendered | `components/views/PrdPanel.tsx`, `components/views/MermaidDiagram.tsx` |
+| Unit tests (683 across 26 files) | `**/*.test.ts` |
 
 | What is NOT built | Consequence |
 |-------------------|-------------|
 | Auth (deferred by the 2026-11-24 meeting) | Do not expose the orchestrator; `owner_id` is a placeholder |
-| AI Chief of Staff (structured requirement interview) | Users still describe apps in one sentence; the gap is theirs to bridge |
-| PRD + Mermaid user-flow output | No artifact between the prompt and the generated screens |
-| Rich block library (only `navbar`, `stat`, `table` render) | Generated apps look alike; `TableBlock` rows are a hardcoded constant |
+| Rich block library (only `navbar`, `stat`, `table` render) | Generated apps look alike — the whitelist is the remaining constraint, not the table rows |
+| Rate limiting / per-user quota | The 6-call interview budget bounds one transcript, not a person; `FEATURE_GENERATE_ENABLED` is the only spend control |
 | Per-project D1 / Workers provisioning | Publish is still simulated |
 | `packages/generator/` | DDL generation has no home yet |
 
@@ -142,6 +147,16 @@ npm run fake-llm       # stub LLM provider, no API key needed
 npm run smoke          # end-to-end smoke against the fake provider
 npm run smoke:refusal  # asserts the model's refusals surface correctly
 npm run check:branches # guard for the ID-preservation invariants
+```
+
+Two harnesses are **not** wired into `package.json` and must be run directly, because both
+start their own processes and are meant to be driven by hand:
+
+```bash
+node tools/smoke-interview.mjs       # browser walk of the interview → PRD → diagram
+node tools/e2e-interview-resume.mjs  # against the REAL provider; refuses if the fake is up
+node tools/e2e-fake-stack.mjs        # 3 isolated servers on 529x ports, then Ctrl-C
+node tools/e2e-fake-scenarios.mjs    # 12 scenarios; run in a second terminal
 ```
 
 Orchestrator, from `apps/orchestrator/`:
@@ -196,7 +211,7 @@ Read `.amanah/atlas/*.md` before planning or modifying any feature:
 - `quickstart.md` — copy-paste recipes for common tasks
 
 They were last regenerated from code on **2026-11-18**, and re-aligned with the 2026-11-24
-priority change (model `gpt-6-luna`, auth deferred, Chief-of-Staff roadmap, 288 tests). Where
+priority change (model `gpt-6-luna`, auth deferred, Chief-of-Staff roadmap, 683 tests). Where
 an atlas file and the code disagree, **the code wins** — then fix the atlas. `/atlas`
 regenerates all five.
 

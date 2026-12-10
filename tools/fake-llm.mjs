@@ -18,14 +18,48 @@
  */
 import { createServer } from 'node:http'
 
+/**
+ * The port, settable so an isolated harness can run a second copy.
+ *
+ * Defaults to 5197, which is what `dev:all` expects and what every existing script assumes.
+ * `tools/e2e-fake-stack.mjs` sets it so its stack does not collide with a dev run already
+ * holding the default port.
+ */
+const PORT = Number(process.env.PORT ?? 5197)
+
 const screen = (id, name, blocks) => ({ id, name, blocks })
 
-const block = (id, kind, title, body) => ({ id, kind, title, body })
+/**
+ * A UI block.
+ *
+ * `rows` is threaded through as an optional fifth argument rather than being returned by a
+ * separate table-only constructor, so that both call sites that rebuild a block list can keep
+ * whatever the block already carried. Dropping it there would make the fake's revision look like
+ * it had erased the table's data, which a real model does not do.
+ */
+const block = (id, kind, title, body, rows) => ({ id, kind, title, body, rows })
+
+/**
+ * Data cells for a `table` block.
+ *
+ * The fake used to emit table blocks with a header in `body` and nothing else, so every preview
+ * built from it showed the empty state — meaning a local run could not tell a working table from
+ * a broken one. These values are deliberately per-screen so a screenshot names which screen it
+ * came from.
+ *
+ * Shape copied from the contract, not invented: `rows` is an array of arrays of strings, at most
+ * `LIMITS.maxBlockRows` rows of at most `LIMITS.maxCellsPerRow` cells. The header in `body` has
+ * three columns, so each row has three cells.
+ */
+const tableRows = (label) => [
+  [`${label} 1`, 'Lunas', 'Hari ini'],
+  [`${label} 2`, 'Tertunda', 'Kemarin'],
+]
 
 const baseBlocks = (screenId) => [
   block(`${screenId}-nav`, 'navbar', 'Rakit', 'Rakit'),
   block(`${screenId}-stat`, 'stat', 'Total hari ini', '0'),
-  block(`${screenId}-table`, 'table', 'Daftar', 'Belum ada data'),
+  block(`${screenId}-table`, 'table', 'Daftar', 'Nama · Status · Tanggal', tableRows(screenId)),
 ]
 
 const kasir = () => screen('s-kasir', 'Kasir', baseBlocks('s-kasir'))
@@ -70,9 +104,10 @@ const completion = (content) => ({
  *
  * It must satisfy `interviewPrdSchema` in full: `summary`, at least one actor, and at least two
  * `userFlow` steps. The Mermaid must pass `validateMermaid` — a `flowchart TD` header followed by
- * edge lines, with no `subgraph`, `style`, `classDef` or `click`, and no `<`, `>` or `&` inside a
- * label. A fixture that got either wrong would fail in the orchestrator's validator and the smoke
- * run would report a contract bug that is really a fixture bug.
+ * edge lines, optionally grouped into `subgraph`/`end` blocks, with no `style`, `classDef`,
+ * `linkStyle` or `click`, and no `<`, `>` or `&` inside a label. A fixture that got either wrong
+ * would fail in the orchestrator's validator and the smoke run would report a contract bug that
+ * is really a fixture bug.
  */
 const interviewBrief = () => ({
   prd: {
@@ -142,20 +177,21 @@ const interviewBrief = () => ({
  * The off-grammar diagram, to exercise the **route-level** contract guard.
  *
  * This does *not* reach the editor's `<pre>` fallback, and the distinction matters when reading
- * the smoke output: `validateMermaid` runs inside the route, so a `subgraph` line is refused with
- * `INVALID_SCHEMA` and no brief is ever returned. The browser's fallback is therefore reachable
- * only through a *renderer* failure — a diagram this grammar accepts but Mermaid itself cannot
- * draw — which is what `MermaidDiagram.test.tsx` covers with a mock.
+ * the smoke output: `validateMermaid` runs inside the route, so an unclosed `subgraph` is refused
+ * with `INVALID_SCHEMA` and no brief is ever returned. The browser's fallback is therefore
+ * reachable only through a *renderer* failure — a diagram this grammar accepts but Mermaid itself
+ * cannot draw — which is what `MermaidDiagram.test.tsx` covers with a mock.
  *
  * The trigger is the user's own words, so the 422 is reachable from the browser as well as from
  * the smoke script.
  *
- * Note the failure is in the *syntax* rather than a payload: an angle bracket inside a label would
- * be rejected by the same validator but for a different reason, which would blur what is proven.
+ * This used to use a *closed* subgraph, which the grammar now accepts — the fixture would have
+ * quietly become a passing case and the "broken" trigger would have proven nothing. It is now an
+ * unclosed one: still diagram syntax, still refused, and no longer ambiguous about why.
  */
 const brokenMermaidBrief = () => {
   const brief = interviewBrief()
-  brief.mermaid = ['flowchart TD', 'subgraph Kasir', 'A[Buka] --> B[Bayar]', 'end'].join('\n')
+  brief.mermaid = ['flowchart TD', 'subgraph Kasir', 'A[Buka] --> B[Bayar]'].join('\n')
   return brief
 }
 
@@ -260,7 +296,9 @@ createServer((req, res) => {
         screen(
           s.id,
           s.name,
-          s.blocks.map((b, i) => block(`blk-${s.id}-${i}`, b.kind, b.title, b.body)),
+          // `rows` carried over so this case tests what it claims to: renumbered ids. Dropping
+          // the data too would trip REVISION_DROPPED_DATA on the wrong grounds.
+          s.blocks.map((b, i) => block(`blk-${s.id}-${i}`, b.kind, b.title, b.body, b.rows)),
         ),
       )
       return json(res, completion(projectFor(renamed)))
@@ -311,11 +349,11 @@ createServer((req, res) => {
         s.id,
         s.name,
         s.blocks.map((b, i) =>
-          i === 0 ? block(b.id, b.kind, 'Klinik Sehat', b.body) : b,
+          i === 0 ? block(b.id, b.kind, 'Klinik Sehat', b.body, b.rows) : b,
         ),
       ),
     )
     current = edited
     return json(res, completion(projectFor(edited)))
   })
-}).listen(5197, () => console.log('[fake-llm] listening on 5197'))
+}).listen(PORT, () => console.log(`[fake-llm] listening on ${PORT}`))

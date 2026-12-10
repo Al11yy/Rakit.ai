@@ -4,14 +4,17 @@ Ringkasan arsitektur yang **benar-benar terpasang** saat ini: pipeline PRD-to-UI
 Zod bersama, orchestrator di Cloudflare Workers, dan persistensi D1. Ditulis dari kode di
 `apps/` dan `packages/`, bukan dari rencana.
 
-> **Status (2026-11-24):** monorepo berjalan, pra-MVP. Editor punya 2 view, orchestrator
-> menyajikan CRUD proyek lewat `/api/v1/projects` dengan persistensi D1, dan output LLM
-> divalidasi Zod terhadap whitelist komponen.
+> **Status (2026-12-01):** monorepo berjalan, pra-MVP. Editor punya 3 view, orchestrator
+> menyajikan CRUD proyek lewat `/api/v1/projects` dan wawancara kebutuhan lewat
+> `/api/v1/interview`, dengan persistensi D1, dan output LLM divalidasi Zod terhadap whitelist
+> komponen.
 >
 > - **Model LLM aktif: `gpt-6-luna`** (`LLM_KITA_MODEL`) — menggantikan `auto`, dan alur
 >   **generate + revisi sudah diverifikasi end-to-end secara lokal** terhadap provider asli.
-> - **288 unit test** di 17 file lulus: 231 orchestrator + 34 schema + 23 editor.
+> - **683 unit test** di 26 file lulus: 388 orchestrator + 139 schema + 156 editor.
 >   `npm run typecheck` bersih di ketiga workspace.
+> - **AI Chief of Staff berjalan:** wawancara → PRD 8 seksi + diagram Mermaid tersanitasi →
+>   skema pada proyek yang sama. Anggaran **6 panggilan per transcript**, bukan per pengguna.
 > - **Belum ada:** autentikasi (ditunda sesuai keputusan meeting mentor 2026-11-24),
 >   generator DDL, dan provisioning per proyek. Publish masih simulasi.
 > - **Billing (koin/Midtrans) ditunda** ke fase berikutnya — lihat
@@ -208,24 +211,27 @@ pengerjaan yang berlaku sekarang:
 | # | Tahap | Status |
 |---|-------|--------|
 | 1 | Login / autentikasi | **Ditunda** — dikerjakan setelah rantai di bawah, sebelum platform dibuka ke pengguna nyata |
-| 2 | Editor | **Berjalan** — kanvas, inspector, 2 view, persistensi D1 |
-| 3 | **AI Chief of Staff** | **Belum ada** — sesi tanya-jawab terstruktur untuk menggali kebutuhan user |
-| 4 | Output PRD + diagram Mermaid (user flow) | **Belum ada** — artefak yang terlihat dari tahap 3 |
+| 2 | Editor | **Berjalan** — kanvas, inspector, 3 view, persistensi D1 |
+| 3 | **AI Chief of Staff** | **Berjalan** — sesi tanya-jawab terstruktur; 6 panggilan per transcript |
+| 4 | Output PRD + diagram Mermaid (user flow) | **Berjalan** — PRD 8 seksi + diagram tersanitasi, `brief` menggerakkan `/generate` |
 | 5 | Generate website end-to-end dengan konten rich | **Sebagian** — lihat keterbatasan di bawah |
 | 6 | Integrasi deploy Cloudflare Pages/D1 | **Masih simulasi** |
 
 ### Mengapa tahap 5 disebut "keterbatasan preview"
 
-`WHITELISTED_KINDS` hanya berisi tiga kind: **`navbar`, `stat`, `table`**. Dua akibatnya
-terlihat langsung oleh pengguna:
+`WHITELISTED_KINDS` hanya berisi tiga kind: **`navbar`, `stat`, `table`**. Akibatnya terlihat
+langsung oleh pengguna:
 
 - Aplikasi hasil generate selalu berbentuk sama — tidak ada form, card, list, atau chart.
-- `TableBlock` di `apps/editor/src/components/preview/Preview.tsx` merender **konstanta `ROWS`
-  yang di-hardcode** (baris "Siti Rahmawati", dst.), bukan data dari dokumen proyek. Jadi isi
-  tabel tidak pernah mencerminkan prompt.
 
-"Mengatasi keterbatasan preview" berarti: memperlebar whitelist beserta renderer-nya, dan
-mengalirkan baris tabel dari dokumen proyek alih-alih konstanta.
+Satu keterbatasan lama sudah ditutup: `TableBlock` di
+`apps/editor/src/components/preview/Preview.tsx` dulu merender konstanta `ROWS` yang
+di-hardcode. Kini ia merender `block.rows`, yang diisi model dari PRD, sehingga isi tabel
+mengikuti prompt. Tabel tanpa baris menampilkan keadaan kosong secara eksplisit, bukan data
+karangan — data palsu tak bisa dibedakan dari data sungguhan, jadi itu justru lebih buruk.
+
+"Mengatasi keterbatasan preview" sekarang berarti **satu** hal: memperlebar whitelist beserta
+renderer-nya.
 
 ### Peran AI Chief of Staff
 

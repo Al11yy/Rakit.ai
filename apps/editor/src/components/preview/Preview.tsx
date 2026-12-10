@@ -10,6 +10,12 @@ import { IconAlert, IconExternal, IconWand } from '../ui/Icons'
  */
 export function Preview() {
   const project = useBuilder((s) => s.activeProject())
+  /**
+   * Resolved by the store, not by index here: `activeScreen` owns the fallback to the first
+   * screen, so the rule lives in one place and survives a stale id after regeneration.
+   */
+  const screen = useBuilder((s) => s.activeScreen())
+  const setActiveScreen = useBuilder((s) => s.setActiveScreen)
   const inspectOpen = useBuilder((s) => s.inspectOpen)
   const selectedBlockId = useBuilder((s) => s.selectedBlockId)
   const selectBlock = useBuilder((s) => s.selectBlock)
@@ -20,8 +26,9 @@ export function Preview() {
   // that case; the early return keeps the render path safe if that ever changes.
   if (project === undefined) return null
 
-  const screen = project.screens[0]
   const live = project.status === 'live'
+  /** Hidden for a single-screen project: one tab that cannot be left is noise, not navigation. */
+  const showScreenNav = project.screens.length > 1
 
   return (
     <div className="min-h-0 flex-1 overflow-hidden p-5 pt-4">
@@ -45,11 +52,19 @@ export function Preview() {
           <IconExternal className="h-3.5 w-3.5 shrink-0 text-ink-meta" />
         </div>
 
+        {showScreenNav && generation.state !== 'running' && (
+          <ScreenNav
+            screens={project.screens}
+            activeId={screen?.id}
+            onSelect={setActiveScreen}
+          />
+        )}
+
         <div className="relative min-h-0 flex-1 overflow-y-auto bg-ground">
           {generation.state === 'running' ? (
             <GeneratingState />
           ) : generation.state === 'failed' ? (
-            <FailedState />
+            <FailedState message={generation.message} issues={generation.issues} />
           ) : screen ? (
             <ScreenView
               screen={screen}
@@ -67,6 +82,59 @@ export function Preview() {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Screen switcher for the generated app.
+ *
+ * A generated project has up to 40 screens and the preview used to render `screens[0]` only, so
+ * every screen past the first was generated, stored, and then unreachable. This is what makes
+ * them reachable.
+ *
+ * Horizontally scrollable rather than wrapped or truncated: at 7 screens the row already
+ * overflows a narrow preview pane, and wrapping would push the screen content itself down the
+ * pane on every wide project. Scrolling keeps the chrome one fixed height whatever the count.
+ *
+ * `activeId` comes from the resolved screen, so the highlighted tab is the one actually being
+ * displayed even when the stored id was stale and the store fell back.
+ */
+function ScreenNav({
+  screens,
+  activeId,
+  onSelect,
+}: {
+  screens: readonly Screen[]
+  activeId: string | undefined
+  onSelect: (id: string) => void
+}) {
+  return (
+    <div
+      className="flex shrink-0 gap-1 overflow-x-auto border-b border-rule bg-ground px-2 py-1.5"
+      role="tablist"
+      aria-label="Layar aplikasi"
+    >
+      {screens.map((s) => {
+        const active = s.id === activeId
+        return (
+          <button
+            key={s.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onSelect(s.id)}
+            title={s.name}
+            className={`shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-meta font-medium transition-colors ${
+              active
+                ? 'bg-action-soft text-action'
+                : 'text-ink-meta hover:bg-ground-sunken hover:text-ink-body'
+            }`}
+          >
+            {s.name}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -223,13 +291,22 @@ function StatBlock({
   )
 }
 
-const ROWS = [
-  ['Siti Rahmawati', 'Pemeriksaan Umum', '16 Nov', 'Lunas'],
-  ['Budi Santoso', 'Kontrol Gigi', '16 Nov', 'Lunas'],
-  ['Ani Wijaya', 'Imunisasi', '16 Nov', 'Tertunda'],
-  ['Dedi Kurniawan', 'Pemeriksaan Umum', '16 Nov', 'Lunas'],
-]
-
+/**
+ * The generated table's cells.
+ *
+ * Every value here comes from `block.rows`, which the model filled from the PRD. There is no
+ * fallback content: a table the model left empty renders an explicit notice, because a table
+ * with invented rows is indistinguishable from a real one and misrepresents the user's app.
+ *
+ * That is not hypothetical. This component previously rendered a module-level constant of
+ * dental-clinic patients ("Kontrol Gigi", "Imunisasi") for *every* project — including a
+ * barbershop booking app — while no block ever carried a `rows` field at all. The schema now
+ * has one, which is what makes this function's input real.
+ *
+ * `body` holds the column names separated by " · ", the format the system prompt specifies;
+ * a row whose cell count differs from the header is rendered as-is rather than padded, so a
+ * mismatch shows instead of hiding behind blank cells.
+ */
 function TableBlock({
   block,
   inspectOpen,
@@ -241,7 +318,12 @@ function TableBlock({
   selected: boolean
   onSelect: (id: string) => void
 }) {
-  const cols = (block.body ?? '').split('·').map((s) => s.trim())
+  const cols = (block.body ?? '')
+    .split('·')
+    .map((s) => s.trim())
+    .filter((s) => s !== '')
+  const rows = block.rows ?? []
+
   return (
     <div
       onClick={() => inspectOpen && onSelect(block.id)}
@@ -250,41 +332,44 @@ function TableBlock({
       <div className="border-b border-rule px-3 py-2">
         <span className="text-meta font-medium text-ink-body">{block.title}</span>
       </div>
-      <table className="w-full border-collapse text-left">
-        <thead>
-          <tr className="bg-ground-sunken">
-            {cols.map((c) => (
-              <th
-                key={c}
-                className="px-3 py-1.5 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-ink-meta"
-              >
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {ROWS.map((r, i) => (
-            <tr key={i} className="border-t border-rule-soft">
-              {r.map((cell, j) => (
-                <td key={j} className="px-3 py-[7px] text-meta text-ink-body">
-                  {j === r.length - 1 ? (
-                    <span
-                      className={`rounded px-1.5 py-px text-[11.5px] font-semibold ${
-                        cell === 'Lunas' ? 'bg-ok-bg text-ok-ink' : 'bg-warn-bg text-warn-ink'
-                      }`}
+      {rows.length === 0 && cols.length === 0 ? (
+        <p className="px-3 py-4 text-meta text-ink-meta">Tabel ini belum memiliki data.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            {cols.length > 0 && (
+              <thead>
+                <tr className="bg-ground-sunken">
+                  {cols.map((c, i) => (
+                    <th
+                      key={`${c}-${i}`}
+                      className="whitespace-nowrap px-3 py-1.5 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-ink-meta"
                     >
+                      {c}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i} className="border-t border-rule-soft">
+                  {r.map((cell, j) => (
+                    <td key={j} className="px-3 py-[7px] text-meta text-ink-body">
                       {cell}
-                    </span>
-                  ) : (
-                    cell
-                  )}
-                </td>
+                    </td>
+                  ))}
+                </tr>
               ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+            </tbody>
+          </table>
+          {rows.length === 0 && (
+            <p className="border-t border-rule-soft px-3 py-4 text-meta text-ink-meta">
+              Tabel ini belum memiliki data.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -303,7 +388,37 @@ function GeneratingState() {
   )
 }
 
-function FailedState() {
+/**
+ * The failure screen, reporting the reason the store recorded.
+ *
+ * `message` is the server's own account of what went wrong, threaded through from the action's
+ * `catch`. It replaces a hardcoded "Deskripsi terlalu pendek" sentence that was shown for *every*
+ * generation failure — so a provider timeout was reported as a bad prompt, and the user was sent
+ * to edit text that had nothing to do with it. A screen that guesses at the cause is worse than
+ * one that says nothing: it is the guess, not the absence, that misdirects.
+ *
+ * The fallback stays for the one case that has no server message — a run that failed before any
+ * response existed. It is worded as a possibility rather than a diagnosis.
+ */
+/**
+ * The failed run, with the server's own list of what was wrong.
+ *
+ * `issues` is what makes a 422 actionable. "Struktur tidak sesuai kontrak" told the user
+ * nothing they could act on, so the only available response was to retype the prompt and hope —
+ * when in fact the answer already named the field (`screens.0.blocks.2.kind`) and the reason.
+ * Rendering them turns a dead end into a list of things to fix.
+ *
+ * The list is `text-left` and bounded in height on purpose: a long tree produces long paths,
+ * and centred, unbounded text would both read badly and — in a 300px preview — push the
+ * underlying cause out of view.
+ */
+function FailedState({
+  message,
+  issues,
+}: {
+  message: string
+  issues?: { path: string; message: string }[]
+}) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2.5 px-8 text-center">
       <span className="grid h-10 w-10 place-items-center rounded-full bg-danger-bg text-danger-ink">
@@ -311,13 +426,23 @@ function FailedState() {
       </span>
       <p className="text-body font-semibold text-ink">Generate gagal</p>
       <p className="max-w-[46ch] text-meta leading-5 text-ink-body">
-        Deskripsi terlalu pendek untuk menurunkan skema. Tidak ada proyek yang dibuat, dan proyek
-        Anda yang lain tidak tersentuh.
+        {message === ''
+          ? 'Permintaan tidak selesai, dan tidak ada perubahan yang disimpan. Coba lagi sebentar lagi.'
+          : message}
       </p>
-      <p className="max-w-[46ch] text-meta leading-5 text-ink-meta">
-        Coba sebutkan entitas yang ingin dicatat, misalnya &ldquo;pasien, layanan, obat, dan
-        pembayaran&rdquo;.
-      </p>
+      {issues !== undefined && issues.length > 0 && (
+        <ul
+          className="mt-1 max-h-40 w-full max-w-[46ch] space-y-1 overflow-y-auto text-left"
+          aria-label="Bagian yang tidak sesuai kontrak"
+        >
+          {issues.map((issue) => (
+            <li key={`${issue.path}:${issue.message}`} className="rounded bg-danger-bg/60 px-2 py-1">
+              <code className="block text-[11px] font-medium text-danger-ink">{issue.path}</code>
+              <span className="block text-[11px] leading-4 text-ink-body">{issue.message}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

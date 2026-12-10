@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { projectSchema } from '@rakit/schema'
 import { createApp } from './app'
 import { fakeD1 } from './testing/fake-d1'
+import { createProject } from './repositories/projects'
 import { currentRevision } from './repositories/projects'
 import { LlmAuthError, LlmProviderError, LlmRateLimitError, LlmTimeoutError } from './llm/errors'
 import type { LlmClient } from './llm/client'
 import type { Env } from './config'
 import {
   ScriptedLlmClient,
+  clientBrief,
   clientProject,
   clientReturning,
   validProjectJson,
@@ -37,6 +39,19 @@ const PROMPT = 'sistem kasir untuk klinik'
 const ENV: Env = { LLM_KITA_API_KEY: 'test-key', FEATURE_GENERATE_ENABLED: 'true' }
 
 const app = (client: LlmClient) => createApp(client)
+
+/**
+ * A D1 holding one project, for the routes that are pipeline-backed.
+ *
+ * The interview route reads its transcript and its budget from the pipeline, so a request with no
+ * database is answered by `requireDb`'s 503 long before a provider call — which would make the
+ * deadline tests below pass while proving nothing about the deadline.
+ */
+async function seededDb(id = 'p-1'): Promise<D1Database> {
+  const db = fakeD1()
+  await createProject(db, projectSchema.parse({ ...clientProject(), id, slug: id }))
+  return db
+}
 
 /**
  * `Hono.request` takes a `Request` and an optional `RequestInit`; bindings are supplied
@@ -246,6 +261,50 @@ describe('POST /api/v1/generate', () => {
     expect(response.body.data).toBeNull()
   })
 
+  /**
+   * A 422 must leave a log line, or the only record of it is a browser tab that is now closed.
+   *
+   * This is the regression test for a real gate: `onError` logged *only* `>= 500`, so the two
+   * failures that are about the model's output — `INVALID_SCHEMA` and `REVISION_DROPPED_DATA` —
+   * were the only ones invisible to an operator. Diagnosing "generate returned 422" from the
+   * server side was impossible after the fact.
+   *
+   * The assertions are about *content*, not merely that something was logged: a line carrying
+   * only the status would not have answered the question the log exists to answer.
+   */
+  it('logs a 422 with the failing paths, and never the model text', async () => {
+    const badKind = JSON.stringify({
+      name: 'X',
+      slug: 'x',
+      tables: [],
+      screens: [
+        { id: 's-1', name: 'S', blocks: [{ id: 'b-1', kind: 'iframe', title: 'A', body: 'B' }] },
+      ],
+    })
+
+    const written: string[] = []
+    const original = console.warn
+    console.warn = (line: string) => {
+      written.push(String(line))
+    }
+    try {
+      const response = await post(app(clientReturning(badKind)), '/api/v1/generate', {
+        prompt: PROMPT,
+      })
+      expect(response.status).toBe(422)
+    } finally {
+      console.warn = original
+    }
+
+    const line = written.find((l) => l.includes('request.unprocessable'))
+    expect(line).toBeDefined()
+    expect(line).toContain('INVALID_SCHEMA')
+    // The path is what makes the line actionable; without it this is a restatement of the status.
+    expect(line).toContain('screens.0.blocks.0.kind')
+    // The title/body the model produced must not appear — the same rule `parseEnvelope` follows.
+    expect(line).not.toContain('"title":"A"')
+  })
+
   /** M-5: prose instead of JSON is a 422 whose detail says so, never a raw SyntaxError. */
   it('states that no JSON object was found when the model returns prose', async () => {
     const response = await post(
@@ -330,9 +389,99 @@ describe('POST /api/v1/generate', () => {
     expect(response.status).toBe(502)
     expect(response.body.error.code).toBe('LLM_UNAVAILABLE')
   })
+
+  /**
+   * The PRD → schema bridge at the HTTP boundary (M-10).
+   *
+   * The service tests already prove the wiring; what is proven here is that the *contract*
+   * accepts the new optional fields, still accepts a body without them, and rejects a malformed
+   * brief rather than letting it reach the provider.
+   */
+  it('accepts an optional brief and targets the supplied projectId', async () => {
+    const response = await post(app(clientReturning(validProjectJson())), '/api/v1/generate', {
+      prompt: PROMPT,
+      projectId: 'p-prd-owner',
+      brief: clientBrief(),
+    })
+
+    expect(response.status).toBe(200)
+    expect(projectSchema.safeParse(response.body.data.project).success).toBe(true)
+    expect(response.body.data.project.id).toBe('p-prd-owner')
+    // The bridge's whole point: the row that held the PRD keeps it.
+    expect(response.body.data.project.brief).toBeDefined()
+  })
+
+  it('rejects a malformed brief with 400 before calling the provider', async () => {
+    const client = clientReturning(validProjectJson())
+
+    const response = await post(app(client), '/api/v1/generate', {
+      prompt: PROMPT,
+      // No `prd`: the interview has not been finalised, so there is nothing to generate from.
+      brief: { mermaid: 'flowchart TD\nA --> B' },
+    })
+
+    expect(response.status).toBe(400)
+    expect(response.body.error.code).toBe('INVALID_REQUEST')
+    expect(client.calls).toHaveLength(0)
+  })
+
+  it('behaves exactly as before when the body carries no brief', async () => {
+    const response = await post(app(clientReturning(validProjectJson())), '/api/v1/generate', {
+      prompt: PROMPT,
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.body.error).toBeNull()
+    expect(response.body.data.project.brief).toBeUndefined()
+    // A plain prompt still creates a fresh project — the plain-prompt path is not changed.
+    expect(response.body.data.project.id).toMatch(/^p-/)
+    expect(response.body.data.project.id).not.toBe('p-prd-owner')
+  })
+
+  /**
+   * The output ceiling a deployment configures must actually reach the provider.
+   *
+   * `LLM_MAX_TOKENS_GENERATE` was parsed, validated and exported by `config.ts` — and never
+   * read. `generateProject` used the literal `8_000`, so an operator who raised the ceiling to
+   * clear a truncated response would have changed nothing and been told nothing. This test fails
+   * on that version of the code, which is the only thing that keeps the binding alive.
+   */
+  it('passes the configured output ceiling to the provider', async () => {
+    const client = clientReturning(validProjectJson())
+    const instance = createApp(client, undefined, undefined, 3_000, undefined)
+
+    await post(instance, '/api/v1/generate', { prompt: PROMPT })
+
+    expect(client.calls[0]?.maxTokens).toBe(3_000)
+  })
+
+  /** With no ceiling configured the previous literal is used, so existing callers are unchanged. */
+  it('falls back to the built-in ceiling when none is configured', async () => {
+    const client = clientReturning(validProjectJson())
+
+    await post(app(client), '/api/v1/generate', { prompt: PROMPT })
+
+    expect(client.calls[0]?.maxTokens).toBe(8_000)
+  })
 })
 
 describe('POST /api/v1/revise', () => {
+  it('passes the configured revise ceiling to the provider', async () => {
+    const client = clientReturning(validProjectJson())
+    const instance = createApp(client, undefined, undefined, undefined, 4_000)
+
+    await post(instance, '/api/v1/revise', {
+      // `clientProject`, not `JSON.parse(validProjectJson())`: the body is a full `Project`
+      // (id, prompt, counts), and the LLM-output fixture is missing exactly those fields, so the
+      // request would be rejected with 400 before any provider call — leaving `calls` empty and
+      // the assertion vacuous.
+      project: clientProject(),
+      instruction: 'ganti judul jadi Klinik Sehat',
+    })
+
+    expect(client.calls[0]?.maxTokens).toBe(4_000)
+  })
+
   it('returns a revised project that passes projectSchema', async () => {
     const response = await post(app(clientReturning(validProjectJson())), '/api/v1/revise', {
       project: clientProject(),
@@ -435,6 +584,9 @@ describe('POST /api/v1/revise', () => {
  * pass even if nothing ever aborted the call.
  */
 describe('Q-2: every external call is bounded', () => {
+  /** A valid idea and a stored-brief projection, matching the route contract. */
+  const IDEA = 'sistem kasir untuk warung kecil'
+
   it('resolves with 504 rather than hanging when the provider never responds', async () => {
     const timeoutMs = 400
 
@@ -459,6 +611,103 @@ describe('Q-2: every external call is bounded', () => {
     expect(response.status).toBe(504)
     expect(response.body.error.code).toBe('LLM_TIMEOUT')
     expect(elapsed).toBeLessThan(timeoutMs + 1_000)
+  })
+
+  /**
+   * The route deadline is the backstop, and it must survive the per-request timeout being added.
+   *
+   * This uses a client that ignores `timeoutMs` entirely — a future adapter, or a fake — and
+   * never settles. The route bound therefore has to hold on its own, exactly as it did before
+   * (b) was introduced. If handing `timeoutMs` to the adapter had been made the *only* bound,
+   * this test is what would catch it.
+   */
+  it('still bounds an interview whose client ignores its per-request timeout', async () => {
+    const timeoutMs = 300
+
+    const ignoresBudget: LlmClient = {
+      complete: ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            const abort = new Error('aborted')
+            abort.name = 'AbortError'
+            reject(abort)
+          })
+        }),
+    }
+
+    const instance = createApp(ignoresBudget, timeoutMs)
+    const db = await seededDb()
+    const started = Date.now()
+
+    const response = await post(instance, '/api/v1/interview', { idea: IDEA }, { ...ENV, DB: db })
+
+    const elapsed = Date.now() - started
+
+    expect(response.status).toBe(504)
+    expect(response.body.error.code).toBe('LLM_TIMEOUT')
+    expect(elapsed).toBeLessThan(timeoutMs + 1_000)
+  })
+
+  /**
+   * (b) is only worth having if the number actually reaches the adapter.
+   *
+   * The assertion is a *range* rather than an exact value because the remainder depends on how
+   * long body parsing and validation took. Two properties matter and both are checked: the
+   * adapter is given something (not `undefined`), and it never receives more than the route
+   * budget — which is the guarantee that its timer cannot outlive the route's.
+   */
+  it('hands the adapter a remaining budget that never exceeds the route deadline', async () => {
+    const timeoutMs = 5_000
+    const seen: (number | undefined)[] = []
+
+    const recording: LlmClient = {
+      complete: (request) => {
+        seen.push(request.timeoutMs)
+        return Promise.resolve({ content: '{"a":1}', usage: { inputTokens: 1, outputTokens: 1 }, finishReason: 'stop' })
+      },
+    }
+
+    const db = await seededDb()
+    await post(createApp(recording, timeoutMs), '/api/v1/interview', { idea: IDEA }, {
+      ...ENV,
+      DB: db,
+    })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBeTypeOf('number')
+    expect(seen[0]!).toBeGreaterThan(0)
+    expect(seen[0]!).toBeLessThanOrEqual(timeoutMs)
+  })
+
+  /**
+   * A revision and a finalisation both get the longer deadline, and both must receive it.
+   * `brief` present is what marks a revision; getting this wrong would silently shrink a
+   * revision to the question-round budget.
+   */
+  /**
+   * The *inverse* of the rule this test used to assert, and the inversion is deliberate.
+   *
+   * A revision used to borrow the 150 s finalisation deadline because it asked for a whole PRD in
+   * one call. Revisions are pipeline stages now, so they are bounded by the same ceiling as
+   * everything else, and a deployment's 9 s `timeoutMsFinalize` must not leak into the interview.
+   * `timeoutMsFinalize` is still accepted — `/generate` and `/revise` use it — which is why the
+   * test passes one rather than dropping the parameter.
+   */
+  it('does not give a revision the finalisation deadline, because it is a stage now', async () => {
+    const seen: (number | undefined)[] = []
+    const recording: LlmClient = {
+      complete: (request) => {
+        seen.push(request.timeoutMs)
+        return Promise.resolve({ content: '{"a":1}', usage: { inputTokens: 1, outputTokens: 1 }, finishReason: 'stop' })
+      },
+    }
+
+    const db = await seededDb('p-1')
+    const instance = createApp(recording, 1_000, 9_000)
+    await post(instance, '/api/v1/interview', { idea: IDEA, projectId: 'p-1' }, { ...ENV, DB: db })
+
+    // Bounded by the question deadline (1 s), not the finalisation one (9 s).
+    expect(seen[0]!).toBeLessThanOrEqual(1_000)
   })
 })
 

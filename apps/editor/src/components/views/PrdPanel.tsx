@@ -47,7 +47,15 @@ export function PrdPanel({
   projectName,
 }: {
   prd: InterviewPrd
-  mermaid: string
+  /**
+   * The diagram, when there is one.
+   *
+   * Optional because the server keeps a PRD whose diagram the grammar refused rather than
+   * discarding both. The section still renders in that case — it names the absence, so the user
+   * reads a missing diagram rather than a missing section and does not mistake it for a layout
+   * fault.
+   */
+  mermaid?: string
   projectName?: string
 }) {
   return (
@@ -158,10 +166,24 @@ export function PrdPanel({
       </Section>
 
       <Section title="Diagram alur">
-        <MermaidDiagram
-          source={mermaid}
-          label={`Diagram alur aplikasi${projectName === undefined ? '' : ` ${projectName}`}`}
-        />
+        {mermaid === undefined || mermaid.trim() === '' ? (
+          /**
+           * Named, not hidden. A dropped diagram is a real outcome of a real request — the model
+           * answered with one the grammar refused — and the user is entitled to know that the
+           * rest of the PRD survived while this section did not. The wording offers the one
+           * action that can restore it, and pointedly does not blame the user for a grammar
+           * failure they cannot see.
+           */
+          <p className="rounded-lg border border-rule bg-surface-sunken px-3.5 py-2.5 text-meta leading-5 text-ink-muted">
+            Diagram alur tidak dihasilkan pada rancangan ini. Rancangan lainnya tetap lengkap —
+            minta ulang lewat kotak revisi kalau diagramnya diperlukan.
+          </p>
+        ) : (
+          <MermaidDiagram
+            source={mermaid}
+            label={`Diagram alur aplikasi${projectName === undefined ? '' : ` ${projectName}`}`}
+          />
+        )}
       </Section>
 
       {/**

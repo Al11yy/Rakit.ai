@@ -47,7 +47,11 @@ export const EXAMPLE_RESPONSE = JSON.stringify(
             id: 'b-tabel-pasien',
             kind: 'table',
             title: 'Pasien terdaftar',
-            body: 'Daftar pasien yang sudah berkunjung',
+            body: 'Nama · Alergi · Kunjungan',
+            rows: [
+              ['Ayu Lestari', 'Penisilin', '12'],
+              ['Bagus Pratama', 'Tidak ada', '4'],
+            ],
           },
         ],
       },
@@ -105,7 +109,11 @@ membuat seluruh jawaban ditolak.
 - Kolom: "name" dan "type". "type" HANYA "INTEGER", "TEXT", "REAL", atau "BOOLEAN", huruf
   besar semua. Opsional: "primary" (boolean), "nullable" (boolean), "note" (teks).
 - Layar: "id", "name", "blocks".
-- Blok: "id", "kind". Opsional: "title", "body", "accent".
+- Blok: "id", "kind". Opsional: "title", "body", "accent", "rows".
+- Blok "table": "body" berisi nama kolom dipisah " · " (contoh: "Nama · Layanan · Status"),
+  dan "rows" berisi baris data yang sejajar dengan kolom itu — satu array string per baris,
+  jumlah selnya sama dengan jumlah kolom. "rows" HANYA boleh dipakai pada "kind": "table";
+  menaruhnya di "stat" atau "navbar" akan ditolak.
 
 ## Batas
 - Maksimum ${LIMITS.maxScreens} layar.
@@ -116,6 +124,8 @@ membuat seluruh jawaban ditolak.
 - "id", serta "name" tabel dan kolom, hanya huruf, angka, dan . _ : - (maksimum
   ${LIMITS.maxIdLength} karakter). "id" blok harus unik di dalam satu layar, "id" layar harus
   unik di dalam proyek.
+- "rows" pada blok "table": maksimum ${LIMITS.maxBlockRows} baris, ${LIMITS.maxCellsPerRow} sel
+  per baris, tiap sel maksimum ${LIMITS.maxCellLength} karakter.
 
 ## Bahasa
 Semua "name", "title", dan "body" ditulis dalam Bahasa Indonesia yang natural.
@@ -129,6 +139,11 @@ Jangan mengarang aplikasi yang tidak diminta.
 ## Isi setiap layar
 Sertakan satu blok "navbar" di setiap layar, lalu "stat" untuk angka ringkasan, lalu
 "table" untuk daftar data.
+
+Setiap blok "table" WAJIB punya "rows" berisi baris contoh yang masuk akal untuk aplikasi
+yang diminta — gunakan nama, istilah, dan alur dari PRD, bukan data umum. Baris ini adalah
+satu-satunya isi tabel yang dilihat pengguna; tabel tanpa "rows" akan tampil kosong.
+Jangan mengisi "rows" dengan data dari aplikasi lain atau contoh yang tidak berhubungan.
 
 ## Contoh struktur
 ${EXAMPLE_RESPONSE}`

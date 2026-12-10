@@ -2,9 +2,11 @@ import {
   assembleProject,
   auditAccents,
   isRefusal,
+  LIMITS,
   llmEnvelopeSchema,
   toIssues,
   type InterviewBrief,
+  type InterviewTranscript,
   type LlmEnvelope,
   type ParsedProject,
 } from '@rakit/schema'
@@ -15,7 +17,14 @@ import {
   buildReviseMessage,
   buildSystemPrompt,
 } from '../prompt/system-prompt'
-import { ModelOutputError as BaseModelOutputError, RevisionConflictError, badRequest } from '../errors'
+import { buildBriefGenerationMessage } from '../prompt/interview-prompt'
+import {
+  LlmTruncatedError,
+  ModelOutputError as BaseModelOutputError,
+  RevisionConflictError,
+  badRequest,
+} from '../errors'
+import { TRUNCATION_MESSAGE } from '../llm/truncation'
 import { PROMPT_MAX_LENGTH, PROMPT_MIN_LENGTH } from '../config'
 import { logger } from '../logger'
 import { projectId, promptHash } from '../ids'
@@ -71,6 +80,30 @@ export function checkPrompt(raw: string, field: string): string {
 }
 
 /**
+ * The `prompt` that accompanies a brief, which is **not** held to the minimum length.
+ *
+ * When a brief is present it — not `prompt` — is what drives the model; `prompt` is only a
+ * context line inside `<deskripsi>`. Applying `checkPrompt`'s minimum here was the bug that made
+ * "Generate dari PRD" fail with `PROMPT_TOO_SHORT` on a project whose PRD was perfectly good:
+ * the client's source chain for this string can legitimately end on an empty value, and a PRD
+ * does not become unusable because the one-line idea beside it is short.
+ *
+ * An over-long value is truncated rather than refused, for the same reason: failing a call whose
+ * substance is the brief over an over-long aside would be the original defect wearing a different
+ * error code. Trimming comes first so the limit is applied to the real text rather than padding.
+ *
+ * The bound is `LIMITS.maxBodyLength`, **not** `PROMPT_MAX_LENGTH`. The two differ — 2 000 versus
+ * 4 000 — and `assembleProject` re-validates the project against `projectSchema`, where `prompt`
+ * is capped at `maxBodyLength`. Truncating to the looser prompt bound produced a project that
+ * failed that schema check with a `ContractError` *after* the provider had been paid for — the
+ * precise outcome truncation exists to avoid. The tighter of the two bounds is therefore the only
+ * safe one here.
+ */
+export function checkPromptWithBrief(raw: string): string {
+  return raw.trim().slice(0, LIMITS.maxBodyLength)
+}
+
+/**
  * A contract failure caused by the model's output, mapped to 422.
  *
  * `ContractError` alone is ambiguous: `assembleProject` throws it too, and that failure is a
@@ -93,11 +126,16 @@ export function parseEnvelope(
   finishReason: string | undefined,
   promptHashValue: string,
 ): LlmEnvelope {
+  /**
+   * `finishReason: "length"` is now a distinct error class rather than a note appended to a
+   * schema failure. The note is kept — it is the first thing a human reads in `details` — but the
+   * *type* is what carries the verdict, so a client and the stage runners can branch on it
+   * without inspecting messages.
+   */
   const truncated = finishReason === 'length'
-  const truncationNote = {
-    path: '(root)',
-    message: 'Balasan model terpotong sebelum JSON selesai.',
-  }
+  const truncationNote = { path: '(root)', message: TRUNCATION_MESSAGE }
+  const outputError = (issues: { path: string; message: string }[]) =>
+    truncated ? new LlmTruncatedError(issues, finishReason) : new ModelOutputError(issues)
 
   const extracted = extractJsonObject(content)
 
@@ -109,7 +147,7 @@ export function parseEnvelope(
       finishReason,
       contentLength: content.length,
     })
-    throw new ModelOutputError([
+    throw outputError([
       ...(truncated ? [truncationNote] : []),
       {
         path: '(root)',
@@ -134,24 +172,89 @@ export function parseEnvelope(
       issuePaths: issues.map((i) => i.path),
       issueCodes: issues.map((i) => i.code ?? 'unknown'),
     })
-    throw new ModelOutputError(issues)
+    throw outputError(issues)
   }
 
   return result.data
+}
+
+/**
+ * What a generation may carry besides the prompt (M-10).
+ *
+ * All three are optional and independently so:
+ *
+ * - `brief` switches the provider input from the bare prompt to a deterministic serialization of
+ *   the PRD. Without it the call is byte-identical to what it was before this bridge existed,
+ *   which is what keeps the plain-prompt path — and every existing test — unchanged.
+ * - `projectId` targets an existing row. A PRD lives *on a project*, so generating from one has
+ *   to write back to that project; minting a second id would leave the brief on one row and the
+ *   schema on another, which is precisely the split the bridge exists to close.
+ * - `interview` rides along so the write that adds a schema does not erase the transcript.
+ *
+ * Deliberately a single options object rather than three positional parameters: two of the three
+ * are `undefined` on the plain-prompt path, and `generateProject(client, p, s, undefined,
+ * undefined)` reads as an argument list nobody can check by eye.
+ */
+export interface GenerateOptions {
+  projectId?: string
+  brief?: InterviewBrief
+  interview?: InterviewTranscript
+
+  /**
+   * The output ceiling for this call.
+   *
+   * It belongs in the options object because `config.maxTokensGenerate` already existed — it is
+   * parsed, validated, exported and asserted in `config`'s own tests — while the two call sites
+   * here used literals. The binding was dead: `LLM_MAX_TOKENS_GENERATE` was documented in
+   * `.env.example` and changing it did nothing, so an operator raising the ceiling to clear a
+   * truncated response would have seen no effect and no error.
+   *
+   * Optional, defaulting to the same literal as before, so every existing caller and test keeps
+   * the behaviour it was written against. A truncated response is not a hypothetical: the client
+   * reports `finishReason: 'length'` and `parseEnvelope` turns it into a 422 whose first issue
+   * reads "Balasan model terpotong" — so this knob is one of the two levers (the other being the
+   * prompt's own size guidance) for the exact failure this milestone is chasing.
+   */
+  maxTokens?: number
 }
 
 export async function generateProject(
   client: LlmClient,
   rawPrompt: string,
   signal: AbortSignal,
+  options: GenerateOptions = {},
 ): Promise<GenerationOutcome> {
-  const prompt = checkPrompt(rawPrompt, 'prompt')
+  /**
+   * Which validation `prompt` gets depends on whether a brief is driving this call.
+   *
+   * Without a brief, `prompt` **is** the input, so the full bounds apply: a prompt too short to
+   * derive a schema from is a client error worth refusing before spending a call.
+   *
+   * With a brief, the PRD is the input and `prompt` is context. Holding it to `PROMPT_MIN_LENGTH`
+   * rejected a request that had everything it needed — the defect this branch fixes. See
+   * `checkPromptWithBrief`.
+   *
+   * The serialized brief is deliberately **not** run through either check. It is assembled text —
+   * actors, entities, flows — and routinely longer than `PROMPT_MAX_LENGTH`; bounding it here
+   * would reject exactly the well-specified ideas the interview was built to collect. Its size is
+   * bounded upstream instead, by `INTERVIEW_LIMITS` on every field that goes into it.
+   */
+  const prompt =
+    options.brief === undefined ? checkPrompt(rawPrompt, 'prompt') : checkPromptWithBrief(rawPrompt)
   const started = Date.now()
 
   const completion = await client.complete({
     system: buildSystemPrompt(),
-    messages: [{ role: 'user', content: buildGenerateMessage(prompt) }],
-    maxTokens: 8_000,
+    messages: [
+      {
+        role: 'user',
+        content:
+          options.brief === undefined
+            ? buildGenerateMessage(prompt)
+            : buildBriefGenerationMessage(options.brief, prompt),
+      },
+    ],
+    maxTokens: options.maxTokens ?? 8_000,
     signal,
   })
 
@@ -170,7 +273,21 @@ export async function generateProject(
     return { refusal: { reason: envelope.refusal.reason }, usage }
   }
 
-  const project = assembleProject(envelope, { id: projectId(), prompt })
+  /**
+   * The id is the caller's when one was supplied, so a PRD-driven generation updates the row the
+   * brief already lives on. `projectId()` remains the fallback for the plain-prompt path, where
+   * a prompt genuinely does create something new.
+   *
+   * `brief` and `interview` are threaded through `assembleProject`, which builds its candidate
+   * from the model's envelope and therefore drops anything not passed to it. Omitting them here
+   * would make "generate a schema from the PRD" delete the PRD.
+   */
+  const project = assembleProject(envelope, {
+    id: options.projectId ?? projectId(),
+    prompt,
+    brief: options.brief,
+    interview: options.interview,
+  })
 
   // A warn only, never a failure: an unusable accent is already rejected by the schema, so
   // anything reported here is a prompt-tuning signal rather than a defect.
@@ -187,6 +304,11 @@ export async function reviseProject(
   currentProject: unknown,
   rawInstruction: string,
   signal: AbortSignal,
+  /**
+   * The output ceiling, defaulting to the literal this function used before it was configurable.
+   * See `GenerateOptions.maxTokens` for why the binding exists at all.
+   */
+  maxTokens: number = 12_000,
 ): Promise<GenerationOutcome> {
   const instruction = checkPrompt(rawInstruction, 'instruction')
   const started = Date.now()
@@ -194,7 +316,7 @@ export async function reviseProject(
   const completion = await client.complete({
     system: buildSystemPrompt(),
     messages: [{ role: 'user', content: buildReviseMessage(currentProject, instruction) }],
-    maxTokens: 12_000,
+    maxTokens,
     signal,
   })
 
@@ -252,6 +374,7 @@ export async function reviseProject(
     id: existingId,
     prompt: instruction,
     brief: existingBrief,
+    interview: readInterview(currentProject),
   })
 
   /**
@@ -359,11 +482,19 @@ export function renumberedBlockScreens(
  * for anything that is not shaped like a project, so the worst case is a dropped brief rather than
  * a crash, and `assembleProject` re-validates whatever it does receive.
  */
-function readBrief(currentProject: unknown): InterviewBrief | undefined {
+function readProjectField<T>(currentProject: unknown, key: string): T | undefined {
   if (typeof currentProject !== 'object' || currentProject === null) return undefined
-  if (!('brief' in currentProject)) return undefined
-  const { brief } = currentProject as { brief?: unknown }
-  return brief === null || brief === undefined ? undefined : (brief as InterviewBrief)
+  if (!(key in currentProject)) return undefined
+  const value = (currentProject as Record<string, unknown>)[key]
+  return value === null || value === undefined ? undefined : (value as T)
+}
+
+function readBrief(currentProject: unknown): InterviewBrief | undefined {
+  return readProjectField<InterviewBrief>(currentProject, 'brief')
+}
+
+function readInterview(currentProject: unknown): InterviewTranscript | undefined {
+  return readProjectField<InterviewTranscript>(currentProject, 'interview')
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   clientReturning,
   interviewRefusalJson,
   validInterviewFinal,
+  validInterviewPrd,
   validInterviewQuestions,
 } from '../testing/fixtures'
 
@@ -158,10 +159,39 @@ describe('parseInterviewEnvelope', () => {
     }
   })
 
-  it('rejects an off-grammar mermaid in an otherwise valid final envelope', () => {
+  /**
+   * An off-grammar diagram costs the diagram, not the PRD.
+   *
+   * This case used to throw, and the cost was concrete: the provider had already been paid for
+   * the finalisation, the model had answered with a complete and valid PRD, and one section of
+   * that answer — the flow diagram — used a grammar the UI cannot render. Failing the whole
+   * envelope threw away the part the user had bought and asked them to pay again for the same
+   * document. So the diagram is dropped and the PRD is kept, and this test pins the exact shape:
+   * the PRD survives intact, and `mermaid` is *absent* rather than empty, because "absent" is
+   * what tells the client to say the diagram was dropped instead of drawing blank.
+   */
+  it('keeps the PRD and drops an off-grammar mermaid', () => {
+    const bad = validInterviewFinal({ mermaid: 'sequenceDiagram\n  A->>B: hi' })
+    const envelope = parseInterviewEnvelope(bad, 'stop', 'hash')
+
+    if (!('prd' in envelope)) throw new Error('expected a final envelope')
+    expect(envelope.mermaid).toBeUndefined()
+    // `validInterviewFinal` answers JSON text, so the expected PRD is read from the fixture object.
+    expect(envelope.prd.summary).toBe(validInterviewPrd().summary)
+  })
+
+  /**
+   * ...but a truncated answer still fails whole.
+   *
+   * The salvage above is only safe on a complete response. `finishReason: 'length'` means the
+   * JSON was cut off mid-document, so the `prd` that parsed is a *prefix* of the model's
+   * intention — half a requirement list that reads like a whole one. Accepting it would store a
+   * partial brief as a finished one, which is worse than asking for the call again.
+   */
+  it('refuses to salvage a truncated envelope', () => {
     const bad = validInterviewFinal({ mermaid: 'sequenceDiagram\n  A->>B: hi' })
     try {
-      parseInterviewEnvelope(bad, 'stop', 'hash')
+      parseInterviewEnvelope(bad, 'length', 'hash')
       expect.unreachable('should have thrown')
     } catch (error) {
       const issues = (error as ModelOutputError).issues
@@ -199,14 +229,24 @@ describe('runInterviewTurn — cost guarantees', () => {
     expect(client.calls).toHaveLength(0)
   })
 
-  it('refuses the 7th call with INTERVIEW_BUDGET_EXHAUSTED before calling the provider', async () => {
+  it('refuses the call past the cap with INTERVIEW_BUDGET_EXHAUSTED before calling the provider', async () => {
     const client = clientReturning(validInterviewFinal())
-    // 5 question turns + an existing brief = 6 already spent; this revision would be the 7th.
+    /**
+     * Derived from the cap rather than from a literal, because the cap moved when the staged
+     * finalisation split one call into three (P0-4). A test that spelled out "the 7th call"
+     * became wrong the moment 6 became 14, and it was wrong *silently* — it would have kept
+     * asserting a refusal the budget no longer owed.
+     *
+     * 5 question turns + an existing brief is 6 spent; `failedCalls` fills the rest so this
+     * revision lands exactly one past the ceiling.
+     */
+    const alreadySpent = 5 + 1
     const error = await failureOf(client, {
       ...base(),
       turns: turnsOf(5),
       brief: 'ringkasan',
       instruction: 'tambah kolom',
+      failedCalls: INTERVIEW_LIMITS.maxProviderCalls - alreadySpent,
     })
 
     expect(codeOf(error)).toBe('INTERVIEW_BUDGET_EXHAUSTED')
@@ -277,17 +317,31 @@ describe('runInterviewTurn — the budget guarantees (Q-2)', () => {
     expect(client.calls).toHaveLength(3)
   })
 
-  it('accepts the 6th call and reports zero remaining', async () => {
+  it('accepts the last call the cap allows and reports zero remaining', async () => {
     const client = clientReturning(validInterviewFinal())
-    // 4 turns + brief(1) + this turn = 6, if the transcript already had 4 rounds.
+    /**
+     * The last permitted call has to succeed — a check against `spent` alone would refuse the
+     * Nth call and cap every session at N-1. Pinned to the live cap rather than to a literal so
+     * it keeps proving that property after the cap moves.
+     *
+     * Shape: 4 turns + brief(1) + `failedCalls`(n-5) = n-1 spent; this turn is the nth.
+     */
+    const spentBefore = INTERVIEW_LIMITS.maxProviderCalls - 1
     const outcome = await runInterviewTurn(
       client,
-      { ...base(), turns: turnsOf(4), brief: 'ringkasan', instruction: 'ubah' },
+      {
+        ...base(),
+        turns: turnsOf(4),
+        brief: 'ringkasan',
+        instruction: 'ubah',
+        // 4 turns + 1 brief = 5; the rest of `spentBefore` comes from declared failures.
+        failedCalls: spentBefore - 5,
+      },
       SIGNAL,
     )
     expect('mode' in outcome).toBe(true)
     if ('mode' in outcome) {
-      expect(outcome.budget.spent).toBe(6)
+      expect(outcome.budget.spent).toBe(INTERVIEW_LIMITS.maxProviderCalls)
       expect(outcome.budget.remaining).toBe(0)
     }
   })

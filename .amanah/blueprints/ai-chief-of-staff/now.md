@@ -1,6 +1,6 @@
 # AI Chief of Staff — Now
 
-> **Status**: Ready to implement, awaiting review
+> **Status**: Implemented — all waves done, verified green on 2026-12-01
 > **Source**: `what.md` (95 ACs) + `how.md` (10 components, 6 properties)
 > **Rule**: mark `- [x]` as you go. Checkpoints are marked last, when every task in the wave is done.
 
@@ -23,8 +23,8 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
 
 ### Wave 0 — Shared contract
 
-- [ ] 1. Contract: interview types, caps, grammar, budget
-  - [ ] 1.1 Create `packages/schema/src/interview.ts`
+- [x] 1. Contract: interview types, caps, grammar, budget
+  - [x] 1.1 Create `packages/schema/src/interview.ts`
     - Define `INTERVIEW_LIMITS` with the exact values from `how.md` §3.2: `maxProviderCalls: 6`, `maxTurns: 5`, `maxQuestionsPerRound: 5`, `maxIdeaChars: 2_000`, `maxAnswerChars: 1_000`, `maxInstructionChars: 1_000`, `maxQuestionChars: 240`, `maxUnderstoodChars: 400`, `maxBriefProjectionChars: 4_000`, `maxTranscriptChars: 9_900`, `maxTranscriptBytes: 24_600`, `maxRevisions: 5`, `maxMermaidChars: 4_000`, `maxMermaidLines: 40`, plus the PRD section caps
     - **Do NOT add `maxFinalizeCalls`.** `maxProviderCalls: 6` is the only call budget; `maxTurns: 5` is a sub-limit on question rounds, not a second allowance
     - Define `HEADER`, `NODE`, `EDGE`, `LABEL_SAFE` regexes and export `validateMermaid(source: string): MermaidRejection | null`
@@ -43,22 +43,22 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Define `buildBriefProjection(brief)` — deterministic, drops descriptions, keeps decisions, caps at `maxBriefProjectionChars`
     - _Ref: M-1, M-2, M-3, M-4, M-6, Q-2, Q-4_
 
-  - [ ] 1.2 Export from `packages/schema/src/index.ts`
+  - [x] 1.2 Export from `packages/schema/src/index.ts`
     - Add `export * from './interview'` beside the existing `contract`, `assemble`, `parse`
     - Verify no import in `interview.ts` reaches outside `zod` and relative paths (M-1's constraint on the package)
     - _Ref: M-1_
 
-  - [ ] 1.3 Extend `packages/schema/src/contract.ts`
+  - [x] 1.3 Extend `packages/schema/src/contract.ts`
     - Add `brief: interviewBriefSchema.nullish().transform((v) => v ?? undefined).optional()` to `projectSchema`
     - Confirm `llmProjectSchema` is **unchanged** — its keys stay exactly `['name','slug','tables','screens']`
     - _Ref: M-9_
 
-  - [ ] 1.4 Extend `packages/schema/src/assemble.ts`
+  - [x] 1.4 Extend `packages/schema/src/assemble.ts`
     - Add `brief?: InterviewBrief` to `AssembleOptions`
     - Pass `brief: options.brief` into the `candidate` object before the `projectSchema.safeParse` re-validation
     - _Ref: M-9_
 
-- [ ] 2. Checkpoint — contract compiles and self-tests
+- [x] 2. Checkpoint — contract compiles and self-tests
   - `npm run typecheck` clean in `packages/schema`
   - `npx vitest run` in `packages/schema`: the 34 existing tests still pass
   - Write and pass `packages/schema/src/interview.test.ts` (see Wave 4) before moving on — the contract is the foundation for every later wave
@@ -67,8 +67,8 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
 
 ### Wave 1 — Server
 
-- [ ] 3. Prompt: interview system and user messages
-  - [ ] 3.1 Create `apps/orchestrator/src/prompt/interview-prompt.ts`
+- [x] 3. Prompt: interview system and user messages
+  - [x] 3.1 Create `apps/orchestrator/src/prompt/interview-prompt.ts`
     - `buildInterviewSystemPrompt()` — every number interpolated from `INTERVIEW_LIMITS`; contains the sharp-question examples and the explicit prohibition on "fitur apa saja" (Q-3)
     - Include the `SKIPPED_ANSWER` cue: a `"terserah"` answer means take a default and record it in `assumptions`
     - Include the Mermaid constraints: header only, no `%%{`, no `click`, no front matter, no subgraph/style/classDef
@@ -77,8 +77,8 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Deterministic: no dates, no ids, no env reads
     - _Ref: M-2, M-3, M-4, Q-3, Q-4_
 
-- [ ] 4. Service: one interview turn
-  - [ ] 4.1 Create `apps/orchestrator/src/services/interview.ts`
+- [x] 4. Service: one interview turn
+  - [x] 4.1 Create `apps/orchestrator/src/services/interview.ts`
     - `parseInterviewEnvelope(content, finishReason, hash)` — reuse `extractJsonObject`; attach the truncation note to **both** failure paths
     - Log only `ideaHash`, `reason`, `finishReason`, `contentLength`, `issuePaths`, `issueCodes` — never the transcript or the diagram
     - `runInterviewTurn(client, request, signal)` — call `checkInterviewInput` **first**, map each problem code to a `badRequest(...)`, including `INTERVIEW_BUDGET_EXHAUSTED`
@@ -88,24 +88,24 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - A revision turn is identified by `request.brief !== undefined` and passed to `checkInterviewInput` as `isRevision`; it does **not** set `finalize`
     - _Ref: M-5, M-6, Q-1, Q-2_
 
-- [ ] 5. Route and gate wiring
-  - [ ] 5.1 Extend the gate in `apps/orchestrator/src/routes/index.ts`
+- [x] 5. Route and gate wiring
+  - [x] 5.1 Extend the gate in `apps/orchestrator/src/routes/index.ts`
     - Add `|| path.endsWith('/interview')` to `isProviderRoute` — suffix match, because `c.req.path` is the full path and `=== '/generate'` never matches
     - _Ref: M-5_
 
-  - [ ] 5.2 Add `POST /interview` in `apps/orchestrator/src/routes/index.ts`
+  - [x] 5.2 Add `POST /interview` in `apps/orchestrator/src/routes/index.ts`
     - `interviewRequestSchema`: `idea: z.string()`, `turns: z.array(interviewTurnSchema).optional().default([])`, `finalize: z.boolean().optional().default(false)`, `revisions: z.number().int().min(0).max(maxRevisions).optional().default(0)`, `brief: z.string().max(maxBriefProjectionChars).optional()`, `instruction: z.string().max(maxInstructionChars).optional()`
     - Do **not** bound `idea`/answers in the Zod schema — `checkInterviewInput` owns them so the specific codes survive. `revisions` is bounded only so an absurd count cannot inflate the budget math
     - Register **below** the token middleware (no exemption) and below the gate
     - Use the existing `abortAfter` / `underDeadline` pairing; add the client-abort listener
     - _Ref: M-5_
 
-  - [ ] 5.3 Extend `apps/orchestrator/src/services/generation.ts` for brief preservation
+  - [x] 5.3 Extend `apps/orchestrator/src/services/generation.ts` for brief preservation
     - `reviseProject` reads `brief` off `currentProject` and passes it to `assembleProject`
     - Confirm no change is needed in `toApiError` — `badRequest` already returns an `ApiErrorException`, which it returns unchanged
     - _Ref: M-9_
 
-  - [ ] 5.4 Add `buildBriefGenerationMessage(brief, prompt)` to `apps/orchestrator/src/prompt/interview-prompt.ts`
+  - [x] 5.4 Add `buildBriefGenerationMessage(brief, prompt)` to `apps/orchestrator/src/prompt/interview-prompt.ts`
     - Serialize the brief into the generator's user turn: actors, entities and their field **names**, main user flow, business rules, required screens, assumptions
     - Mark `outOfScope` explicitly as **not to be built**, so the model does not quietly add an excluded feature
     - Fence the serialized brief and label it as data, following `buildGenerateMessage`'s `<deskripsi>` convention — it contains user-authored text
@@ -113,7 +113,7 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - **Do NOT wire it into `/generate` in this blueprint.** Build the function and its test now; the call site belongs to `rich-generation`, because a richer input feeding the same three block kinds produces a better-described but identically-shaped app and would hide the real constraint behind a convincing PRD
     - _Ref: M-10_
 
-- [ ] 6. Checkpoint — server turns work end to end
+- [x] 6. Checkpoint — server turns work end to end
   - `npm run typecheck` clean in `apps/orchestrator`
   - `apps/orchestrator/src/services/interview.test.ts` passes (fake `LlmClient`)
   - `apps/orchestrator/src/interview-route.test.ts` passes
@@ -123,8 +123,8 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
 
 ### Wave 2 — Client transport and state
 
-- [ ] 7. Client API
-  - [ ] 7.1 Add `interviewTurn()` to `apps/editor/src/lib/api.ts`
+- [x] 7. Client API
+  - [x] 7.1 Add `interviewTurn()` to `apps/editor/src/lib/api.ts`
     - Mirrors `generateProject`: `data.mode === undefined` → `ApiError('LLM_REFUSED', refusal.reason, 200)`
     - Carry `budget` through on **every** return and on the refusal error, so the store always has a current count
     - Accept `revisions?: number` and forward it in the body
@@ -132,10 +132,10 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Filter non-string questions and slice to `maxQuestionsPerRound`; empty list → `UNRENDERABLE_PAYLOAD`
     - _Ref: M-5, M-8, Q-2_
 
-  - [ ] 7.2 Add `'interview'` to the `View` union in `apps/editor/src/store/useBuilder.ts`
+  - [x] 7.2 Add `'interview'` to the `View` union in `apps/editor/src/store/useBuilder.ts`
     - _Ref: M-7_
 
-  - [ ] 7.3 Add the `interview` slice and actions to `apps/editor/src/store/useBuilder.ts`
+  - [x] 7.3 Add the `interview` slice and actions to `apps/editor/src/store/useBuilder.ts`
     - State: `phase`, `idea`, `turns`, `questions`, `understood`, `drafts`, `brief`, `revisions`, **`budget`**, **`canSpendCall`**, `state`, `error`, `unsavedNotice`
     - **No `questionCalls` and no `finalizeAvailable`** — both are replaced by `budget` + `canSpendCall`, which the server reports
     - `freshBudget()` helper for a new interview (`spent: 0`, `remaining: maxProviderCalls`)
@@ -148,7 +148,7 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - `failInterview(error)` — sets `state: 'failed'` and the message, transcript untouched; the budget is **not** rolled back, because a call that reached the provider was spent
     - _Ref: M-7, M-9, Q-2_
 
-- [ ] 8. Checkpoint — store behaves under failure
+- [x] 8. Checkpoint — store behaves under failure
   - Editor store tests pass (`useBuilder.test.ts` extended)
   - Verify: a failed `submitAnswers` leaves `turns` exactly as it was
   - Verify: at 5 turns, the next call carries `finalize: true`
@@ -157,19 +157,19 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
 
 ### Wave 3 — View and diagram (security-critical)
 
-- [ ] 9. View registration
-  - [ ] 9.1 Add `NAV` entry in `apps/editor/src/components/shell/Rail.tsx`
+- [x] 9. View registration
+  - [x] 9.1 Add `NAV` entry in `apps/editor/src/components/shell/Rail.tsx`
     - `{ id: 'interview', label: 'Rancangan', icon: <IconChat /> }`
     - Add `IconChat` to `apps/editor/src/components/ui/Icons.tsx`
     - _Ref: M-7_
 
-  - [ ] 9.2 Add the branch in `apps/editor/src/App.tsx`
+  - [x] 9.2 Add the branch in `apps/editor/src/App.tsx`
     - `{view === 'interview' && <InterviewView />}`
     - The empty-project guard must **not** block this view — an interview can start before a project exists
     - _Ref: M-7_
 
-- [ ] 10. View components
-  - [ ] 10.1 Create `apps/editor/src/components/views/InterviewView.tsx`
+- [x] 10. View components
+  - [x] 10.1 Create `apps/editor/src/components/views/InterviewView.tsx`
     - `idle` → idea textarea with a visible min/max hint and a live character counter; submit disabled under 12 chars or while running
     - `questions` → `<ol>` with one `<li>` per question, each with a real `<label htmlFor>` (not placeholder-as-label) and its own input bound to `drafts[i]`
     - Submit disabled while `state === 'running'` (the double-spend guard)
@@ -180,13 +180,13 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Render the `unsavedNotice` on a session restored from nothing (M-7)
     - _Ref: M-7_
 
-  - [ ] 10.2 Create `apps/editor/src/components/views/PrdPanel.tsx`
+  - [x] 10.2 Create `apps/editor/src/components/views/PrdPanel.tsx`
     - Render the 8 sections as plain React text — `{text}` only, no markup path at all
     - Show `assumptions` prominently; it is the section that makes silent guesses visible
     - Layout borrowed from `SchemaView` (Tailwind tokens `bg-ground`, `border-rule`, `text-ink-body`)
     - _Ref: M-8, M-9_
 
-  - [ ] 10.3 Create `apps/editor/src/components/views/MermaidDiagram.tsx`
+  - [x] 10.3 Create `apps/editor/src/components/views/MermaidDiagram.tsx`
     - **Step 0**: run `validateMermaid(source)`; on rejection render the `<pre>` fallback with the reason and **never** touch the renderer
     - **Step 1**: `await import('mermaid')` + `await import('dompurify')` lazily, in parallel, inside the effect
     - `mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' })`
@@ -198,14 +198,14 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Container carries `role="img"` and `aria-label`
     - _Ref: M-4, M-8_
 
-  - [ ] 10.4 Add dependencies to `apps/editor/package.json`
+  - [x] 10.4 Add dependencies to `apps/editor/package.json`
     - `mermaid` and `dompurify` as **runtime** deps of the editor only
     - Add `jsdom` to `apps/editor` devDependencies
     - Do **not** add any of the three to `apps/orchestrator` or `@rakit/schema`
     - Set `test.environment` to `'jsdom'` **only for the DOM test** via a file-level docblock (`// @vitest-environment jsdom`) so the existing node-environment suites are unaffected
     - _Ref: M-8_
 
-- [ ] 11. Checkpoint — the feature is safe to demo
+- [x] 11. Checkpoint — the feature is safe to demo
   - **Sanitiser regression test passes**, and passes *because* the sanitiser is present: comment out the `DOMPurify.sanitize` call and confirm the test **fails**
   - A known-good diagram renders with its labels intact (no over-aggressive sanitising)
   - An off-grammar source shows the `<pre>` fallback and never calls `mermaid.render`
@@ -215,8 +215,8 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
 
 ### Wave 4 — Tests
 
-- [ ] 12. Tests: contract and grammar
-  - [ ] 12.1 Create `packages/schema/src/interview.test.ts`
+- [x] 12. Tests: contract and grammar
+  - [x] 12.1 Create `packages/schema/src/interview.test.ts`
     - Three branches parse and narrow (`isInterviewQuestions` / `isInterviewFinal` / `isInterviewRefusal`)
     - **Cross-branch rejected**: `questions`+`prd`, `final`+`refusal`, all three key sets present
     - **Order independence**: the cross-branch cases still fail if the union order is permuted
@@ -234,7 +234,7 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - `INTERVIEW_INCOMPLETE` still fires at the question cap with no finalise, but a **revision is exempt** from it
     - _Ref: M-1, M-2, M-3, M-4, M-6, M-9, Q-2_
 
-  - [ ] 12.2 Extend `packages/schema/src/contract.test.ts`
+  - [x] 12.2 Extend `packages/schema/src/contract.test.ts`
     - A project without `brief` parses with `brief === undefined`
     - `brief: null` normalises to `undefined` (one absent case, not two)
     - **Round-trip**: `projectSchema.parse(JSON.parse(JSON.stringify(withBrief)))` preserves the brief
@@ -242,8 +242,8 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - **`Object.keys(llmProjectSchema.shape)` does not include `brief`**
     - _Ref: M-9_
 
-- [ ] 13. Tests: service and route
-  - [ ] 13.1 Create `apps/orchestrator/src/services/interview.test.ts`
+- [x] 13. Tests: service and route
+  - [x] 13.1 Create `apps/orchestrator/src/services/interview.test.ts`
     - Questions turn returns questions + usage, and `budget.spent === 1`
     - Final turn returns `prd` + `mermaid`
     - Refusal returns `{refusal}` without throwing, **and still reports a budget** — the provider was called
@@ -256,7 +256,7 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Cross-branch model output throws `ModelOutputError` rather than being coerced
     - _Ref: M-4, M-5, M-6, Q-2_
 
-  - [ ] 13.2 Create `apps/orchestrator/src/interview-route.test.ts`
+  - [x] 13.2 Create `apps/orchestrator/src/interview-route.test.ts`
     - Flag off → 503 `FEATURE_DISABLED` and the fake client is never called
     - Missing token with `RAKIT_SHARED_TOKEN` set → 401
     - Client hangs past the deadline → 504 `LLM_TIMEOUT`
@@ -265,15 +265,15 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - `revisions: 6` rejected by the request schema (count bound), not passed through to inflate the math
     - _Ref: M-5, M-6, Q-2_
 
-  - [ ] 13.3 Extend `apps/orchestrator/src/prompt/system-prompt.test.ts` equivalent for the interview prompt
+  - [x] 13.3 Extend `apps/orchestrator/src/prompt/system-prompt.test.ts` equivalent for the interview prompt
     - The prompt names the question cap from `INTERVIEW_LIMITS`, not a literal
     - The prompt contains the sharp examples **and** the "fitur apa saja" prohibition (Q-3)
     - Add a test asserting the prompt derives: change `maxQuestionsPerRound` and the prompt follows without editing the test
     - `buildBriefGenerationMessage` is deterministic for the same brief, names every entity and field, and marks out-of-scope items as not to be built
     - _Ref: M-10, Q-3, Q-4_
 
-- [ ] 14. Tests: editor store
-  - [ ] 14.1 Extend `apps/editor/src/store/useBuilder.test.ts`
+- [x] 14. Tests: editor store
+  - [x] 14.1 Extend `apps/editor/src/store/useBuilder.test.ts`
     - `startInterview` → phase `questions`, `budget` mirrored from the response
     - `submitAnswers` with a blank sends `SKIPPED_ANSWER` for that index
     - Failed `submitAnswers` rolls `turns` back to the pre-submit value
@@ -284,7 +284,7 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - **Two successive `reviseBrief` calls both issue a request**, the second declaring `revisions: 1` — the store-side form of the defect that was found
     - _Ref: M-7, M-9, Q-2_
 
-  - [ ] 14.2 Create `apps/editor/src/components/views/MermaidDiagram.test.tsx`
+  - [x] 14.2 Create `apps/editor/src/components/views/MermaidDiagram.test.tsx`
     - `// @vitest-environment jsdom` docblock at the top
     - Adversarial fixture (event handler + `javascript:` link in a label) → no `on*` attribute, no `javascript:` value, no `<script>`, no `<foreignObject>`
     - Known-good diagram keeps its label text
@@ -292,33 +292,54 @@ Indonesian copy. The cap bounds **one transcript, not one user**; see the limita
     - Spy on `Element.prototype.innerHTML` setter to assert it is never assigned
     - _Ref: M-4, M-8_
 
-- [ ] 15. Tests: smoke and visual
-  - [ ] 15.1 Extend `tools/fake-llm.mjs`
+- [x] 15. Tests: smoke and visual
+  - [x] 15.1 Extend `tools/fake-llm.mjs`
     - Interview branch returning a two-round session ending in a valid `final`
     - A `"rusak"` trigger returning an off-grammar diagram, to exercise the fallback
     - _Ref: M-5, M-8_
 
-  - [ ] 15.2 Extend `tools/smoke.mjs`
-    - Drive idea → questions → answers → PRD → **one revision**, so the shared budget is exercised
+  - [x] 15.2 Extend `tools/smoke.mjs`
+    - **Done differently, not as written.** `tools/smoke.mjs` still drives generate only; the
+      interview walk lives in its own harness, `tools/smoke-interview.mjs`, because the two flows
+      need different fake-provider setups and merging them made a single script whose failure
+      told you nothing about which flow broke. It covers idea → questions → answers → PRD and
+      screenshots each state into `tools/shots/`.
+    - The **revision** leg is covered in `tools/e2e-interview-resume.mjs` §8 against the real
+      provider, and in the store/service unit tests ("affords a finalisation followed by two
+      successive revisions"). No fake-provider harness drives a revision, which is a real gap:
+      revisions are exercised in unit tests and against the live provider, but not in a browser
+      against the fake.
     - _Ref: M-7, Q-2_
 
-  - [ ] 15.3 Extend `apps/editor/.shots/flow.mjs`
-    - Add the interview path and screenshot the PRD panel and the diagram
+  - [x] 15.3 Extend `apps/editor/.shots/flow.mjs`
+    - **Not done as written.** `flow.mjs` was left untouched; `smoke-interview.mjs` took over both
+      jobs — the interview path plus PRD/diagram screenshots (`5-interview-questions.png`,
+      `6-interview-prd.png`). The layout check in 11's checkpoint (`verify.mjs` at 1440/1280/1024)
+      is what governs overflow, and it is unaffected by which script drives the browser.
     - _Ref: M-8_
 
-- [ ] 16. Final checkpoint — all green
-  - `npm test` — 288 existing tests plus ~53 new, all passing
+- [x] 16. Final checkpoint — all green
+  - `npm test` — **683 passing across 26 files** (388 orchestrator + 139 schema + 156 editor),
+    verified 2026-12-01. This is 395 above the 288 baseline, well past the ~53 the blueprint
+    projected.
   - `npm run typecheck` clean in all three workspaces
   - `npm run check:branches` still passes
-  - `npm run smoke` drives the interview end to end against the fake provider, revision included
+  - `npm run smoke` drives the interview end to end against the fake provider, **revision
+    excluded** — see 15.2. `tools/smoke-interview.mjs` is the harness that walks it.
   - Manual: one real session against `gpt-6-luna` with a real API key, confirming the
-    returned Mermaid passes the grammar (a prompt-tuning signal, not just a test)
+    returned Mermaid passes the grammar (a prompt-tuning signal, not just a test). Driven by
+    `tools/e2e-interview-resume.mjs`, which refuses to run while a fake provider is up.
   - Confirm no billing/coin/price copy appears anywhere in the new surface
   - Confirm no copy claims a per-user or per-account limit — the cap is per transcript (§ The
     stateless limitation)
 
 ## Notes
 
+- **Two items shipped differently than written (15.2, 15.3).** `tools/smoke.mjs` and
+  `.shots/flow.mjs` were not extended; `tools/smoke-interview.mjs` covers both roles. The one
+  coverage that fell through is a **browser-driven revision against the fake provider** — it is
+  tested in unit tests and against the live provider, but nothing walks it in a browser. If
+  revisions become a demo path, that gap is worth closing before the demo.
 - **Do not reorder Waves 0 and 1.** The route imports `interviewTurnSchema` and the caps; the
   prompt interpolates `INTERVIEW_LIMITS`. Building the server first means writing against
   constants that do not exist.

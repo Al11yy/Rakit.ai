@@ -29,7 +29,17 @@ import {
  * tests do not do — and a fixture that typechecks only because it skipped validation is exactly
  * the kind of thing that breaks later for the wrong reason.
  */
-const validBrief = (): InterviewBrief => ({
+/**
+ * The fixture always carries a diagram, and says so in its type.
+ *
+ * `mermaid` became optional on `InterviewBrief` when a refused diagram stopped taking the PRD
+ * down with it. The fixtures below are the *complete* brief — the one a well-behaved answer
+ * produces — so they are typed with the diagram present rather than making every caller guard
+ * against an absence these objects never have. The absent-diagram case gets its own fixture.
+ */
+type CompleteBrief = InterviewBrief & { mermaid: string }
+
+const validBrief = (): CompleteBrief => ({
   prd: {
     summary: 'Aplikasi kasir untuk warung kecil.',
     actors: [
@@ -372,7 +382,10 @@ describe('mermaid grammar is an allowlist (Property 2, M-4)', () => {
    * still refused, because it is not one of the permitted shapes. A denylist would pass this.
    */
   it('rejects an off-grammar line that contains no denylisted token (allowlist holds alone)', () => {
-    const rejection = validateMermaid('flowchart TD\n  subgraph one\n  A --> B')
+    // `activate` is a real Mermaid directive that this grammar does not admit, and it carries no
+    // token the named rejections look for — so only the allowlist can refuse it. `subgraph` used
+    // to serve as this example and no longer does, because it is now admitted deliberately.
+    const rejection = validateMermaid('flowchart TD\n  activate A\n  A --> B')
     expect(rejection).not.toBeNull()
     expect(rejection?.reason).toContain('grammar')
   })
@@ -407,7 +420,9 @@ describe('mermaid grammar is an allowlist (Property 2, M-4)', () => {
   })
 
   it('reports a 1-based line number that matches the raw source', () => {
-    const rejection = validateMermaid('flowchart TD\n  A --> B\n  subgraph x')
+    // An *unclosed* subgraph would now be reported at the last line of the source rather than at
+    // the keyword, so this uses a line the grammar still refuses in place.
+    const rejection = validateMermaid('flowchart TD\n  A --> B\n  activate C')
     expect(rejection?.line).toBe(3)
   })
 
@@ -415,6 +430,149 @@ describe('mermaid grammar is an allowlist (Property 2, M-4)', () => {
     expect(parseEnvelope({ ...finalEnvelope(), mermaid: 'sequenceDiagram\n A->>B: hi' }).success).toBe(
       false,
     )
+  })
+
+  /* ------------------------------------------------------------------------------------
+   * subgraph: admitted as structure, and only as structure.
+   *
+   * The provider call that produced these diagrams was already paid for, so a refusal here is
+   * not a free correction — it is a PRD the user watched appear and then could not save. These
+   * cases pin both halves of that: the shape a model actually emits is accepted, and nothing
+   * else about the grammar loosens to make it so.
+   * ---------------------------------------------------------------------------------- */
+
+  it('keeps a diagram without any subgraph valid (regression)', () => {
+    expect(validateMermaid(validBrief().mermaid)).toBeNull()
+    expect(validateMermaid('flowchart TD\n  A --> B')).toBeNull()
+  })
+
+  it('accepts a single subgraph', () => {
+    expect(validateMermaid('flowchart TD\nsubgraph Kasir\n  A[Buka] --> B[Bayar]\nend')).toBeNull()
+  })
+
+  it('accepts several sibling subgraphs', () => {
+    const source = [
+      'flowchart TD',
+      'subgraph Kasir',
+      '  A[Buka] --> B[Bayar]',
+      'end',
+      'subgraph Dapur',
+      '  C[Siapkan] --> D[Serahkan]',
+      'end',
+      'B --> C',
+    ].join('\n')
+    expect(validateMermaid(source)).toBeNull()
+  })
+
+  it('accepts nested subgraphs', () => {
+    const source = [
+      'flowchart TD',
+      'subgraph Luar',
+      '  subgraph Dalam',
+      '    A --> B',
+      '  end',
+      'end',
+    ].join('\n')
+    expect(validateMermaid(source)).toBeNull()
+  })
+
+  /** The bracket form is Mermaid's own `subgraph id [title]`, and its title is label-checked. */
+  it('accepts a bracketed subgraph title, with a safe title only', () => {
+    expect(validateMermaid('flowchart TD\nsubgraph inti [Alur Inti]\n  A --> B\nend')).toBeNull()
+    expect(
+      validateMermaid('flowchart TD\nsubgraph inti [<script>]\n  A --> B\nend')?.reason,
+    ).toContain('label')
+  })
+
+  it('rejects a subgraph that is never closed', () => {
+    const rejection = validateMermaid('flowchart TD\nsubgraph Kasir\n  A --> B')
+    expect(rejection).not.toBeNull()
+    expect(rejection?.reason).toContain('tidak ditutup')
+  })
+
+  it('rejects an "end" with no subgraph open', () => {
+    const rejection = validateMermaid('flowchart TD\n  A --> B\nend')
+    expect(rejection).not.toBeNull()
+    expect(rejection?.reason).toContain('tanpa subgraph')
+  })
+
+  /**
+   * The keyword is matched whole. `subgraphs` must not be admitted on the strength of sharing a
+   * prefix with `subgraph`, which is what an unanchored check would do.
+   */
+  it('does not admit a keyword that merely starts with "subgraph"', () => {
+    expect(validateMermaid('flowchart TD\nsubgraphs Kasir\n  A --> B\nend')?.reason).toContain(
+      'grammar',
+    )
+    // ...nor does `ending` close a block.
+    expect(validateMermaid('flowchart TD\nsubgraph Kasir\n  A --> B\nending')?.reason).toContain(
+      'tidak ditutup',
+    )
+  })
+
+  it('still rejects styling directives after the widening', () => {
+    for (const line of [
+      'style A fill:#fff',
+      'classDef x fill:#fff',
+      'class A x',
+      'linkStyle 0 fill:#fff',
+    ]) {
+      const rejection = validateMermaid(`flowchart TD\n  A --> B\n${line}`)
+      expect(rejection, line).not.toBeNull()
+      expect(rejection?.reason, line).toContain('gaya')
+    }
+  })
+
+  it('still rejects click, HTML and directives after the widening', () => {
+    expect(validateMermaid('flowchart TD\n  A --> B\nclick A "http://evil"')?.reason).toContain(
+      'click',
+    )
+    expect(validateMermaid('<div>x</div>\nflowchart TD\n  A --> B')?.reason).toContain('HTML')
+    expect(validateMermaid('%%{init: {}}%%\nflowchart TD\n  A --> B')?.reason).toContain(
+      'direktif',
+    )
+    expect(validateMermaid('---\ntitle: x\n---\nflowchart TD\n  A --> B')?.reason).toContain(
+      'front matter',
+    )
+  })
+
+  /**
+   * A subgraph title is model-authored text. It is not a place to accept a URI scheme even though
+   * the renderer would show it as text today.
+   */
+  it('rejects a URI scheme or markup inside a subgraph title', () => {
+    for (const title of ['javascript:alert(1)', '<img src=x>', 'a`b', 'a{b}', 'a"b']) {
+      const rejection = validateMermaid(`flowchart TD\nsubgraph ${title}\n  A --> B\nend`)
+      expect(rejection, title).not.toBeNull()
+    }
+    expect(validateMermaid('flowchart TD\nsubgraph data: x\n  A --> B\nend')?.reason).toContain(
+      'skema URI',
+    )
+  })
+
+  it('rejects a subgraph with no title', () => {
+    expect(validateMermaid('flowchart TD\nsubgraph\n  A --> B\nend')?.reason).toContain('judul')
+  })
+
+  /**
+   * The store must not persist a brief whose diagram failed the grammar. This is the end-to-end
+   * shape of the bug that motivated the change: a rejected `mermaid` must fail the envelope, so
+   * `persistInterview` has no valid brief to write.
+   */
+  it('fails the envelope — and therefore the save — when a subgraph is malformed', () => {
+    const unclosed = { ...finalEnvelope(), mermaid: 'flowchart TD\nsubgraph Kasir\n  A --> B' }
+    expect(parseEnvelope(unclosed).success).toBe(false)
+
+    const styled = { ...finalEnvelope(), mermaid: 'flowchart TD\n  A --> B\nstyle A fill:#fff' }
+    expect(parseEnvelope(styled).success).toBe(false)
+
+    const html = { ...finalEnvelope(), mermaid: 'flowchart TD\n  A[<img src=x>] --> B' }
+    expect(parseEnvelope(html).success).toBe(false)
+  })
+
+  it('accepts an envelope whose diagram uses a subgraph', () => {
+    const source = 'flowchart TD\nsubgraph Kasir\n  A[Buka] --> B[Bayar]\nend'
+    expect(parseEnvelope({ ...finalEnvelope(), mermaid: source }).success).toBe(true)
   })
 })
 
@@ -560,68 +718,74 @@ describe('budget metering (Q-2)', () => {
     })
 
   /**
-   * The off-by-one that would cap a session at 5 calls. `spent + 1 > max` is the comparison;
-   * `spent > max` would refuse the sixth call and the budget could never be fully used.
+   * The budget boundary, expressed against the live cap rather than against a literal call
+   * number.
+   *
+   * These tests used to spell out "the 6th call" and "the 7th call", which was correct while
+   * `maxProviderCalls` was 6 and `maxTurns` was 5 — the boundary sat exactly at the round cap, so
+   * a real transcript could reach it. The staged finalisation raised the cap to 14 while
+   * `maxTurns` stayed 5 (P0-4), and the two no longer coincide: no transcript of question turns
+   * alone can reach call 14.
+   *
+   * Rather than pin the numbers down again, the boundary is now reached through `failedCalls` —
+   * paid calls that produced nothing, which is precisely the field that exists so a transcript
+   * can account for spend it has no turns to show. The arithmetic being tested is unchanged;
+   * only the way the state is constructed is.
    */
-  it('accepts the 6th call (spent 5 + this turn = 6)', () => {
-    expect(ok(5, { finalize: true }).ok).toBe(true)
+  const CAP = INTERVIEW_LIMITS.maxProviderCalls
+
+  it('accepts the last call the cap allows', () => {
+    // 4 turns + this finalisation + declared failures = CAP - 1 spent; this call is the CAPth.
+    expect(ok(4, { finalize: true, failedCalls: CAP - 5 }).ok).toBe(true)
   })
 
-  it('refuses the 7th call with INTERVIEW_BUDGET_EXHAUSTED', () => {
-    const result = ok(5, { finalize: true, isRevision: true })
+  it('refuses the call past the cap with INTERVIEW_BUDGET_EXHAUSTED', () => {
+    // One more declared failure than the case above: this call would be CAP + 1.
+    const result = ok(4, { finalize: true, failedCalls: CAP - 4 })
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.problem.code).toBe('INTERVIEW_BUDGET_EXHAUSTED')
     if (result.problem.code === 'INTERVIEW_BUDGET_EXHAUSTED') {
       expect(result.problem.actions).toEqual(['restart'])
-      expect(result.problem.maxProviderCalls).toBe(INTERVIEW_LIMITS.maxProviderCalls)
+      expect(result.problem.maxProviderCalls).toBe(CAP)
     }
   })
 
-  it('accepts 5 question turns + finalisation as exactly 6', () => {
-    // Four completed rounds, then a fifth answered with finalize set: 4 + 1 spent, this turn
-    // costs the sixth. (A 5-turn transcript is already at the question cap, so the honest
-    // "finalise on the fifth round" case is 4 turns + finalize.)
-    expect(ok(4, { finalize: true }).ok).toBe(true)
-  })
-
-  it('refuses a revision once 5 question turns and a brief have consumed the pool', () => {
-    // 5 turns + an existing brief = 6 already spent; this revision would be the 7th.
-    const result = ok(5, { isRevision: true, revisions: 0 })
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.problem.code).toBe('INTERVIEW_BUDGET_EXHAUSTED')
+  it('affords a full question round plus a finalisation', () => {
+    // 5 question turns + one finalisation = 6 of 14. The point is that using every question
+    // round does not consume the pool: the finalisation is what the rounds were for.
+    expect(ok(5, { finalize: true }).ok).toBe(true)
   })
 
   /**
    * THE regression for the original defect. Under `maxFinalizeCalls: 1` a brief could be
    * finalised once and *never* revised, because the revision reused the finalisation slot. With
-   * one pool, a short interview leaves headroom for two revisions — and both must be affordable.
+   * one pool, a short interview leaves headroom for several revisions — and all must be
+   * affordable, up to the budget rather than up to an arbitrary slot count.
    */
-  it('affords a finalisation followed by two successive revisions when few rounds were used', () => {
-    // 2 question turns used. Turn 3 = finalise. Revision 1 -> revisions: 0, isRevision: true
-    // spends 2 + 0 + 1 (brief exists) + 1 (this turn) = 4. Revision 2 -> revisions: 1 spends
-    // 2 + 1 + 1 + 1 = 5 <= 6.
+  it('affords a finalisation followed by successive revisions when few rounds were used', () => {
+    // 2 turns used. Finalise, then four revisions: 2 + 4 + 1 (brief) + 1 (this turn) = 8 of 14.
     expect(ok(2, { finalize: true }).ok).toBe(true)
-    expect(ok(2, { isRevision: true, revisions: 0 }).ok).toBe(true)
-    expect(ok(2, { isRevision: true, revisions: 1 }).ok).toBe(true)
-    // A third revision would spend 2 + 2 + 1 + 1 = 6 — still affordable.
-    expect(ok(2, { isRevision: true, revisions: 2 }).ok).toBe(true)
-    // A fourth spends 7 and is refused.
-    expect(ok(2, { isRevision: true, revisions: 3 }).ok).toBe(false)
+    for (let revisions = 0; revisions <= 4; revisions += 1) {
+      expect(ok(2, { isRevision: true, revisions }).ok).toBe(true)
+    }
+    // The budget, not the revision count, is what eventually stops it.
+    expect(ok(2, { isRevision: true, revisions: 0, failedCalls: CAP - 3 }).ok).toBe(false)
   })
 
   /**
    * A revision turn implies a brief exists, so a finalisation call has already been spent. The
-   * blueprint passed a hardcoded `false` here, undercounting by one and buying a free 7th call.
+   * blueprint passed a hardcoded `false` here, undercounting by one and buying a free call.
+   *
+   * The proof is a *difference*: identical inputs, one of which declares the implied brief. If
+   * the brief were not counted, both would land on the same side of the boundary.
    */
   it('counts the finalisation a revision implies, so the pool is not undercounted', () => {
-    // 3 turns + revision 0 + brief(1) = 4 spent; this turn is the 5th: affordable.
-    expect(ok(3, { isRevision: true, revisions: 0 }).ok).toBe(true)
-    // 4 turns + revision 0 + brief(1) = 5 spent; this turn is the 6th: affordable.
-    expect(ok(4, { isRevision: true, revisions: 0 }).ok).toBe(true)
-    // 5 turns + brief(1) = 6 spent; this turn would be the 7th: refused.
-    expect(ok(5, { isRevision: true, revisions: 0 }).ok).toBe(false)
+    // 4 turns, no revision: 4 + failed(CAP - 5) = CAP - 1 spent; this call is the CAPth.
+    expect(ok(4, { revisions: 0, failedCalls: CAP - 5 }).ok).toBe(true)
+    // Same turns, same failures, but a revision — which implies a brief already paid for.
+    // 4 + 0 + 1 (brief) + failed(CAP - 5) = CAP spent; this call would be CAP + 1.
+    expect(ok(4, { isRevision: true, revisions: 0, failedCalls: CAP - 5 }).ok).toBe(false)
   })
 
   it('refuses an absurd revision count structurally, not only by cost', () => {
@@ -706,11 +870,19 @@ describe('checkInterviewInput validation and ordering', () => {
   })
 
   it('exempts a revision from INTERVIEW_INCOMPLETE at the round cap', () => {
+    /**
+     * At the question-round cap *and* at the budget cap, so the refusal has to be the budget's.
+     * The two caps used to coincide (5 rounds + a brief = 6 = the cap), which is why this test
+     * could reach both in one line. They no longer do, so the spend is completed with declared
+     * failures — the transcript is at the round cap, and priced past the budget cap.
+     */
     const result = checkInterviewInput({
       ...base,
       turns: Array.from({ length: INTERVIEW_LIMITS.maxTurns }, () => turn()),
       isRevision: true,
       revisions: 0,
+      // maxTurns + brief(1) already spent; fill to CAP - 1 so this call is CAP + 1.
+      failedCalls: INTERVIEW_LIMITS.maxProviderCalls - (INTERVIEW_LIMITS.maxTurns + 1) + 1,
     })
     // Refused for budget, NOT for incompleteness — the distinction is the point.
     expect(result.ok).toBe(false)
@@ -719,7 +891,7 @@ describe('checkInterviewInput validation and ordering', () => {
   })
 
   it('lets finalisation proceed at the round cap', () => {
-    // 4 completed rounds + finalize on the 5th answer = 5 spent, 6th call available.
+    // 4 completed rounds + finalize on the 5th answer = 5 spent, well inside the 14-call cap.
     const result = checkInterviewInput({
       ...base,
       turns: Array.from({ length: 4 }, () => turn()),

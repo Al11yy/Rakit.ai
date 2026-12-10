@@ -64,7 +64,13 @@ export default {
     let app
     try {
       const config = loadLlmConfig(env)
-      app = createApp(new OpenAiCompatibleClient(config), config.timeoutMs)
+      app = createApp(
+        new OpenAiCompatibleClient(config),
+        config.timeoutMs,
+        config.timeoutMsFinalize,
+        config.maxTokensGenerate,
+        config.maxTokensRevise,
+      )
     } catch (error) {
       if (error instanceof ConfigError) {
         logger.error('config.invalid', { message: error.message })

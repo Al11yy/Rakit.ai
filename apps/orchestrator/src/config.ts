@@ -23,6 +23,7 @@ export interface Env {
   LLM_KITA_BASE_URL?: string
   LLM_KITA_MODEL?: string
   LLM_TIMEOUT_MS?: string
+  LLM_TIMEOUT_MS_FINALIZE?: string
   LLM_MAX_TOKENS_GENERATE?: string
   LLM_MAX_TOKENS_REVISE?: string
   /** Node dev path only; a Worker ignores it. */
@@ -66,6 +67,22 @@ export interface LlmConfig {
   baseUrl: string
   model: string
   timeoutMs: number
+  /**
+   * The deadline for an interview *finalisation*, which is a different shape of call from a
+   * question round and from `/generate`.
+   *
+   * This exists because one number was measured against two different jobs. A question round
+   * asks for a few hundred tokens and comfortably fits the 60 s default; a finalisation asks for
+   * up to `maxTokens: 6_000` — a whole PRD plus a Mermaid diagram — and was timing out at 60 s in
+   * practice. The observed failure was a `LLM_TIMEOUT` on `POST /api/v1/interview` *after* a
+   * successful question round, with no state lost, which reads as inconsistency to a user and is
+   * really one deadline doing two jobs.
+   *
+   * Separate from `timeoutMs` rather than a raised default: raising the global default would also
+   * stretch `/generate`, `/revise` and every question round, turning a fast failure into a slow
+   * one for the calls that never needed the room.
+   */
+  timeoutMsFinalize: number
   maxTokensGenerate: number
   maxTokensRevise: number
 }
@@ -136,6 +153,13 @@ export function loadLlmConfig(env: Env): LlmConfig {
     baseUrl: required(env, 'LLM_KITA_BASE_URL').replace(/\/+$/, ''),
     model: required(env, 'LLM_KITA_MODEL'),
     timeoutMs: positiveInt(env, 'LLM_TIMEOUT_MS', 60_000),
+    /**
+     * 150 s, not 120 s: the deadline has to cover the provider's own retry, and the adapter
+     * retries a 5xx once. Two attempts of a slow finalisation is the worst honest case, and a
+     * deadline that fires between them would report a timeout on a call that was about to
+     * succeed on the retry.
+     */
+    timeoutMsFinalize: positiveInt(env, 'LLM_TIMEOUT_MS_FINALIZE', 150_000),
     maxTokensGenerate: positiveInt(env, 'LLM_MAX_TOKENS_GENERATE', 8_000),
     maxTokensRevise: positiveInt(env, 'LLM_MAX_TOKENS_REVISE', 12_000),
   }

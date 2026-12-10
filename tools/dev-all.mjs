@@ -66,8 +66,6 @@ const rootEnv = readRootEnv()
  * bundle or fail to expose it. They are wired together here so they cannot drift.
  */
 const sharedToken = process.env.RAKIT_SHARED_TOKEN ?? rootEnv.RAKIT_SHARED_TOKEN ?? ''
-const generateEnabled =
-  process.env.FEATURE_GENERATE_ENABLED ?? rootEnv.FEATURE_GENERATE_ENABLED ?? ''
 
 /**
  * Generation is OFF unless the root `.env` says otherwise.
@@ -75,7 +73,17 @@ const generateEnabled =
  * This harness runs on localhost, so the flag is not protecting anyone here — but defaulting it
  * on would mean the local setup never exercises the same configuration as the deployed Worker,
  * and a bug in the off-path would first appear in production.
+ *
+ * **The root `.env` is the only source for this switch, and `process.env` is deliberately not
+ * consulted.** It used to be, and that made the flag quietly fragile: a `FEATURE_GENERATE_ENABLED=true`
+ * left exported in a shell — from an earlier E2E session, say — overrode the `.env` that says
+ * `false`, and the next `npm run dev:all` came up with real generation and a real key. The one
+ * file a person edits to turn billing on or off should be the one that decides. A shell export
+ * still reaches `server.ts` for every *other* variable; this one is pinned to the file.
  */
+const generateEnabled = rootEnv.FEATURE_GENERATE_ENABLED ?? ''
+
+/** Exact-string match, same rule as `isGenerateEnabled` in the orchestrator. */
 const featureFlag = generateEnabled === 'true' ? 'true' : 'false'
 
 /**

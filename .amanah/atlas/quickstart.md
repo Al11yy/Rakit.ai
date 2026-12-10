@@ -1,7 +1,8 @@
 # AI-First App Builder for Indonesia — Quick Start Recipes
 
-> **Regenerated from code on 2026-11-18; refreshed 2026-11-24** (model `gpt-6-luna`, 288 tests,
-> auth deferred). Recipes marked **✔ works today** are verified against the current code.
+> **Regenerated from code on 2026-11-18; refreshed 2026-12-01** (model `gpt-6-luna`, 683 tests,
+> auth deferred, Chief of Staff shipped). Recipes marked **✔ works today** are verified against
+> the current code.
 > Recipes for billing and Midtrans have been removed — that phase is deferred, and the design
 > notes live in `prd_ai_first_app_builder.md` and the last section of `conventions.md`.
 
@@ -19,8 +20,9 @@ cd apps/orchestrator && npm run dev    # Node + tsx watch on 5181
 cd apps/orchestrator && npm run dev:worker   # wrangler dev on 8787 — real workerd isolate
 ```
 
-Open **http://localhost:5180**. Navigate via the left rail: **Editor** / **Skema**. There is
-no router — the URL never changes.
+Open **http://localhost:5180**. Navigate via the left rail: **Rancangan** / **Editor** /
+**Skema**. **Rancangan** is the requirements interview and is the one view that works before a
+project exists. There is no router — the URL never changes.
 
 > If it says "Port 5180 is already in use", an instance is already running. `strictPort: true`
 > means Vite will not pick another port.
@@ -28,11 +30,11 @@ no router — the URL never changes.
 ### Verify before claiming anything works ✔
 
 ```bash
-npm test               # vitest across all workspaces — expect 288 passing in 17 files
+npm test               # vitest across all workspaces — expect 683 passing in 26 files
 npm run typecheck      # tsc --noEmit across all workspaces
 ```
 
-Expected split today: **231** orchestrator + **34** schema + **23** editor. A different total
+Expected split today: **388** orchestrator + **139** schema + **156** editor. A different total
 means a test was added or removed — check that it was intentional rather than assuming drift.
 
 From `apps/editor/`:

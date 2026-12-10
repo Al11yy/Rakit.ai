@@ -22,8 +22,10 @@ Locked in project instructions (`CLAUDE.md`), not re-asked during init:
 Code exists for the editor, the orchestrator, and the shared contract. Projects are created,
 read, updated and deleted through `/api/v1/projects`, and the editor loads and saves against
 it. Generate and revise are verified end-to-end against the real provider (`gpt-6-luna`);
-288 tests pass across 17 files. Per-project provisioning is simulated, and the generated
-output is still visually thin — see "Capabilities and Constraints".
+683 tests pass across 26 files. The AI Chief of Staff runs a requirements interview that
+produces a PRD and a Mermaid user-flow diagram, and that brief now drives generation on the
+same project. Per-project provisioning is simulated, and the generated output is still
+visually thin — see "Capabilities and Constraints".
 
 **Auth is deferred.** A 2026-11-24 mentor decision moved it behind the product flow
 (Editor → AI Chief of Staff → PRD + Mermaid → rich generation → real deploy). The shared token
@@ -67,15 +69,17 @@ The core workflow as built today:
 5. **Instant deployment** — "Publish" provisions and deploys to Cloudflare Pages plus D1/Workers. Currently simulated.
 
 The workflow the product is moving toward — the priority order agreed on 2026-11-24 — inserts
-a requirements interview before generation:
+a requirements interview before generation. Steps 1 and 2 are built; 3 and 4 are not:
 
-1. **AI Chief of Staff** — a structured Q&A session elicits what the user actually needs, in
-   rounds of at most 3–5 sharp questions. This is the step that replaces "one sentence in".
-2. **PRD + Mermaid user-flow diagram** — the interview's visible output, and the generator's
-   explicit input.
-3. **Rich end-to-end generation** — a wider component library and real table data instead of
-   today's three block kinds and a hardcoded row constant.
-4. **Real deployment** — Cloudflare Pages/D1 integration replacing the simulated publish.
+1. **AI Chief of Staff** — built. A structured Q&A session elicits what the user actually needs,
+   in rounds of at most 5 sharp questions, within 6 provider calls per transcript. This is the
+   step that replaces "one sentence in".
+2. **PRD + Mermaid user-flow diagram** — built. The interview's visible output, and the
+   generator's explicit input: the brief now drives `/generate` on the same project row.
+3. **Rich end-to-end generation** — not built. A wider component library is what remains; table
+   rows now come from the PRD rather than a hardcoded constant.
+4. **Real deployment** — not built. Cloudflare Pages/D1 integration replacing the simulated
+   publish.
 
 Users arrive with an app idea, not a design brief. They will not provide wireframes, brand
 palettes, or component specifications. The platform supplies that structure — and with the
@@ -88,13 +92,14 @@ Chief of Staff, it now asks rather than guesses.
 - Generative UI engine: strict component library, JSON-to-component mapper, visual fallback editor
 - AI orchestrator: OpenAI-compatible LLM-Kita client, system prompt builder, Zod-validated output
 - Platform persistence: D1 project repository with CRUD and revision history
+- AI Chief of Staff: a requirements interview whose transcript and brief persist in D1 and survive a refresh
+- PRD + Mermaid user-flow diagram: 8-section PRD, grammar-validated diagram sanitised before insertion and rendered lazily
+- Brief-driven generation: a finished PRD drives `/generate` so the schema lands on the same project id
 - Access control: CORS allowlist, shared-token gate, and a generate flag that is **off** in the deployed Worker
 
 **Planned, not built:**
 
-- **AI Chief of Staff** — no structured requirement interview exists; users still get one prompt box.
-- **PRD + Mermaid user-flow output** — no artifact sits between the prompt and the screens, and no Mermaid dependency exists.
-- **Rich generation** — only `navbar`, `stat`, `table` render, and `TableBlock` draws a hardcoded row constant, so generated apps look alike regardless of the idea.
+- **Rich generation** — only `navbar`, `stat`, `table` render, so generated apps look alike regardless of the idea. Table rows are no longer hardcoded, so the component whitelist is the sole remaining shape constraint.
 - Auth — `owner_id` is a placeholder, so the API is not safe to expose publicly. **Deferred in priority** by the 2026-11-24 meeting, but required before real users.
 - DDL generation (`packages/generator/` does not exist) and per-project D1/Workers provisioning
 - Billing — prepaid coins funded through Midtrans, deducted per LLM call. **Deferred to a later phase;** see the PRD for the intended model.

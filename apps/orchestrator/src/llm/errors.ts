@@ -32,10 +32,33 @@ export class LlmError extends Error {
   }
 }
 
+/**
+ * Which timer fired.
+ *
+ * Two deadlines guard a provider call and both are `LLM_TIMEOUT` 504 with the same message, so
+ * the message alone cannot say which one ran out:
+ *
+ *   - `'client'` — the adapter's own per-attempt timer (`LLM_TIMEOUT_MS`). The provider was
+ *     reached and did not finish one attempt in time. Usually a slow generation.
+ *   - `'route'` — the outer request deadline in `routes/index.ts`. The whole call, including
+ *     retry backoff, exceeded the budget. Usually a provider that answered slowly *and* was
+ *     retried, or a worst case of both timers being equal.
+ *
+ * They are set to the same value today, which is exactly why the distinction has to be recorded
+ * at the point of creation rather than inferred later. Without it, a log line reporting a
+ * timeout says nothing about which layer to investigate.
+ */
+export type LlmTimeoutLayer = 'client' | 'route'
+
 export class LlmTimeoutError extends LlmError {
-  constructor(timeoutMs: number) {
+  readonly timeoutMs: number
+  readonly layer: LlmTimeoutLayer
+
+  constructor(timeoutMs: number, layer: LlmTimeoutLayer = 'client') {
     super('LLM_TIMEOUT', 504, `Penyedia AI tidak merespons dalam ${timeoutMs} ms.`)
     this.name = 'LlmTimeoutError'
+    this.timeoutMs = timeoutMs
+    this.layer = layer
   }
 }
 

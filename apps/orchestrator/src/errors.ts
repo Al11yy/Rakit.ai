@@ -1,4 +1,4 @@
-import { ContractError } from '@rakit/schema'
+import { ContractError, PipelineBatchMismatchError } from '@rakit/schema'
 import { LlmError } from './llm/errors'
 
 /**
@@ -12,6 +12,32 @@ export class ModelOutputError extends ContractError {
   constructor(issues: { path: string; message: string }[]) {
     super(issues)
     this.name = 'ModelOutputError'
+  }
+}
+
+/**
+ * The model stopped at the token ceiling, so its answer is a *prefix* of what it meant to say.
+ *
+ * Extends `ModelOutputError` on purpose. Truncated output is still output the contract refuses,
+ * so every existing `instanceof ModelOutputError` handler — including the 422 mapping and the
+ * "no artifact was stored" invariant — keeps applying unchanged. What the subclass adds is a
+ * distinct `name`, which is what the stage runners switch on to record `MODEL_OUTPUT_TRUNCATED`
+ * instead of `MODEL_OUTPUT_INVALID`, and what lets a caller tell "raise the ceiling" apart from
+ * "the model ignored the schema" without parsing issue messages.
+ *
+ * It is deliberately **not** an `LlmError`: the provider did not fail. It answered, correctly,
+ * and had its answer cut short by a limit set on our side. Reporting it as a provider fault
+ * would send an operator to check the provider's health when the fix is in `maxTokens`.
+ */
+export class LlmTruncatedError extends ModelOutputError {
+
+  /** The `finish_reason` that produced this, kept so a log can group by provider vocabulary. */
+  readonly finishReason: string
+
+  constructor(issues: { path: string; message: string }[], finishReason = 'length') {
+    super(issues)
+    this.name = 'LlmTruncatedError'
+    this.finishReason = finishReason
   }
 }
 
@@ -182,6 +208,40 @@ export function toApiError(error: unknown): ApiErrorException {
       code: 'REVISION_DROPPED_DATA',
       message: 'Revisi mengubah bagian yang tidak diminta. Proyek Anda tidak diubah.',
       details: error.issues,
+    })
+  }
+
+  /**
+   * Truncated output, checked before `ModelOutputError` for the same subclass reason.
+   *
+   * The single-call `/generate` path threw this as a plain `ModelOutputError` with a note
+   * buried in `details`, which a client had to grep for. A distinct code makes the difference
+   * legible: this one is worth retrying, and the message says why.
+   */
+  if (error instanceof LlmTruncatedError) {
+    return new ApiErrorException(422, {
+      code: 'GENERATION_OUTPUT_TRUNCATED',
+      message: 'Balasan model terpotong karena batas token sebelum hasil selesai. Coba lagi, atau ringkas deskripsinya.',
+      details: error.issues,
+    })
+  }
+
+  /**
+   * A batch answer that does not match the manifest that addressed it.
+   *
+   * 500, and the distinction from `INVALID_SCHEMA` is the whole reason the class exists. The
+   * user asked for an app and the server split the work into batches; when the answers come back
+   * the wrong count, that is the server's bookkeeping failing, not the user's request. Reporting
+   * it as 422 would send someone to rephrase a prompt that did nothing wrong, and would hide a
+   * reproducible wiring bug behind a message about their wording.
+   *
+   * Checked before `ContractError` because a future refactor might make it one — this branch
+   * must keep winning, or the status would silently become 422.
+   */
+  if (error instanceof PipelineBatchMismatchError) {
+    return new ApiErrorException(500, {
+      code: 'PIPELINE_BATCH_MISMATCH',
+      message: 'Susunan keluaran tahap pipeline tidak sesuai. Ini kesalahan server, bukan permintaan Anda.',
     })
   }
 

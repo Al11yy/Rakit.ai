@@ -4,7 +4,7 @@ import {
   type LlmProject,
   type ParsedProject,
 } from './contract'
-import type { InterviewBrief } from './interview'
+import type { InterviewBrief, InterviewTranscript } from './interview'
 import { ContractError, toIssues } from './parse'
 
 export interface AssembleOptions {
@@ -22,6 +22,13 @@ export interface AssembleOptions {
    * `reviseProject` reads it off the incoming project and threads it back in here.
    */
   brief?: InterviewBrief
+  /**
+   * Carried through for the same reason as `brief`, and it is a *separate* field rather than part
+   * of it because a transcript can be unfinished. `assembleProject` builds a fresh candidate from
+   * the model's envelope, which carries neither — without this a revision would erase the
+   * in-progress interview, and the user would come back to an empty panel after nudging a screen.
+   */
+  interview?: InterviewTranscript
 }
 
 /**
@@ -60,6 +67,7 @@ export function assembleProject(
     tablesCount: llmProject.tables.length,
     screensCount: llmProject.screens.length,
     brief: options.brief,
+    interview: options.interview,
   }
 
   const result = projectSchema.safeParse(candidate)

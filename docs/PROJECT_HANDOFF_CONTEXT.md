@@ -154,7 +154,7 @@ Editor (React)  ──HTTP──>  Orchestrator (Hono)
 
 ---
 
-## 3. Status Riil Fitur (per 2026-11-24)
+## 3. Status Riil Fitur (per 2026-12-01)
 
 Dokumen ini membedakan dengan tegas **apa yang berjalan end-to-end** dari **apa yang masih
 simulasi atau terbatas**. Jangan menyebut sesuatu "selesai" bila ia ada di kolom kanan.
@@ -164,7 +164,7 @@ simulasi atau terbatas**. Jangan menyebut sesuatu "selesai" bila ia ada di kolom
 | Metrik | Nilai |
 |--------|-------|
 | Model LLM aktif | **`gpt-6-luna`** (`LLM_KITA_MODEL`, di `wrangler.toml`) |
-| Unit test | **288 test** di 17 file — 231 orchestrator + 34 schema + 23 editor |
+| Unit test | **683 test** di 26 file — 388 orchestrator + 139 schema + 156 editor |
 | Typecheck | Bersih (`tsc --noEmit`) di ketiga workspace |
 | Verifikasi generate + revisi | **End-to-end, lokal, terhadap provider asli** |
 
@@ -178,8 +178,12 @@ simulasi atau terbatas**. Jangan menyebut sesuatu "selesai" bila ia ada di kolom
 | Validasi kontrak Zod atas seluruh output LLM | `packages/schema/src/contract.ts` |
 | Penolakan (*refusal*) model ditangani sebagai jawaban sah, bukan error | `llmEnvelopeSchema` union |
 | Pesan galat kontrak menyebut path field dan nilai yang ditolak | `parse.ts` (`toIssues()`) |
+| **AI Chief of Staff**: wawancara kebutuhan, transcript, PRD | `POST /api/v1/interview`, `services/interview.ts`, `packages/schema/src/interview.ts`, `components/views/InterviewView.tsx` |
+| **PRD + diagram Mermaid** — digambar sebagai SVG tersanitasi | `components/views/PrdPanel.tsx`, `MermaidDiagram.tsx` |
+| **PRD → skema** pada proyek yang sama (`brief` menggerakkan `/generate`) | `runGenerationFromBrief`, `buildBriefGenerationMessage` |
+| Transkrip & brief bertahan setelah refresh (dibaca ulang dari D1) | `repositories/projects.ts`, `interview-persistence.test.ts` |
 | Editor visual gratis (teks, aksen, salinan) | `components/inspector/Inspector.tsx` |
-| Dua view editor (builder, skema) + empty state nol-proyek | `App.tsx`, `components/views/` |
+| Tiga view editor (Rancangan, builder, skema) + empty state nol-proyek | `App.tsx`, `components/views/` |
 | CORS allowlist (fail-closed) + gerbang token bersama | `src/cors.test.ts`, `src/worker.test.ts` |
 | `FEATURE_GENERATE_ENABLED` — `/generate` & `/revise` 503 bila tidak persis `"true"` | `wrangler.toml`, middleware |
 
@@ -188,13 +192,12 @@ simulasi atau terbatas**. Jangan menyebut sesuatu "selesai" bila ia ada di kolom
 | Keterbatasan | Kondisi riil | Dampak ke pengguna |
 |--------------|--------------|--------------------|
 | **Pustaka komponen hanya 3 kind** | `WHITELISTED_KINDS = ['navbar', 'stat', 'table']` | Tidak ada form, card, list, atau chart — aplikasi hasil generate selalu berbentuk sama |
-| **Baris tabel di-hardcode** | `Preview.tsx` merender konstanta `ROWS` (4 baris klinik: "Siti Rahmawati", dst.) | Isi tabel **tidak pernah** mencerminkan prompt; semua proyek menampilkan data yang sama |
+| **Baris tabel kini dari model** | `Preview.tsx` merender `block.rows` yang diisi model dari PRD; tabel tanpa `rows` menampilkan keadaan kosong, bukan data karangan | Batasnya tinggal whitelist 3 kind, bukan isi barisnya |
 | **Publish masih simulasi** | `runPublish` = rantai `setTimeout` + set `status: 'live'` | Tidak ada database/Worker/Pages yang benar-benar dibuat |
 | **Belum ada generator DDL** | `packages/generator/` tidak ada | Skema proyek belum bisa menjadi `CREATE TABLE` |
 | **Belum ada Auth** | `owner_id` masih placeholder (`'local-user'`) | Semua pemanggil melihat data yang sama; API tidak boleh dipublikasikan |
 | **Progres generasi adalah timer** | Tahap di UI dimajukan `setTimeout`, bukan progres server | Progres yang tampil tidak mencerminkan pekerjaan nyata |
-| **Belum ada Chief of Staff** | Belum ada sesi tanya-jawab; input masih satu kotak prompt | Pengguna masih harus menebak sendiri detail kebutuhannya |
-| **Belum ada PRD/Mermaid** | Tidak ada dependensi `mermaid` di repo | Tidak ada artefak antara prompt dan layar yang dihasilkan |
+| **Anggaran wawancara bersifat per-transkrip** | `INTERVIEW_LIMITS.maxProviderCalls = 6` per transcript, bukan per pengguna | Memuat ulang halaman atau memulai sesi baru mengembalikan kuota ke nol; tidak ada batas per-orang |
 | **Belum ada rate limiting / kuota per pengguna** | — | Penahan biaya satu-satunya adalah `FEATURE_GENERATE_ENABLED` |
 
 ### 3.4 Kendali akses — pengekangan, bukan autentikasi
@@ -244,21 +247,23 @@ diisi pengguna nyata, dan ia yang membuka jalan untuk rate limiting per pengguna
 | # | Tahap | Status | Inti pekerjaan |
 |---|-------|--------|----------------|
 | 1 | Login / auth | **Ditunda** | Selesaikan sebelum go-public |
-| 2 | Editor | **Berjalan** | Kanvas, inspector, 2 view, persistensi D1 |
-| 3 | **AI Chief of Staff** | **Belum ada** | Sesi tanya-jawab terstruktur (§5) |
-| 4 | **PRD + Mermaid** | **Belum ada** | Dokumen PRD + diagram user flow (§5.4) |
-| 5 | **Generate rich** | **Sebagian** | Perluas whitelist; alirkan data tabel nyata (§5.5) |
+| 2 | Editor | **Berjalan** | Kanvas, inspector, 3 view, persistensi D1 |
+| 3 | **AI Chief of Staff** | **Berjalan** | Sesi tanya-jawab terstruktur (§5); anggaran 6 panggilan per transcript |
+| 4 | **PRD + Mermaid** | **Berjalan** | PRD 8 seksi + diagram tersanitasi; `brief` menggerakkan `/generate` pada proyek yang sama |
+| 5 | **Generate rich** | **Sebagian** | Perluas whitelist kind; baris tabel sudah dari PRD (§5.5) |
 | 6 | **Deploy nyata** | **Simulasi** | Generator DDL + API Cloudflare |
 
 ### 4.3 Mengapa tahap 5 mendesak
 
-Dua batasan konkret yang harus diatasi, keduanya terlihat langsung oleh pengguna:
+Batasan konkret yang harus diatasi, terlihat langsung oleh pengguna:
 
 1. **`WHITELISTED_KINDS` hanya `navbar`, `stat`, `table`.** Tidak ada form (pengguna tidak bisa
    memasukkan data), card, list, atau chart. Setiap aplikasi yang dihasilkan terlihat serupa.
-2. **`TableBlock` merender konstanta `ROWS`.** Empat baris klinik yang sama muncul di setiap
-   proyek, apa pun prompt-nya. Tabel adalah satu-satunya kind yang menampilkan "data", dan
-   datanya palsu dan tidak berubah.
+   **Ini satu-satunya batasan bentuk yang tersisa.**
+2. **(Selesai)** ~~`TableBlock` merender konstanta `ROWS`~~. Baris tabel kini datang dari
+   `block.rows` yang diisi model berdasarkan PRD, sehingga isinya mengikuti prompt. Tabel tanpa
+   baris menampilkan keadaan kosong secara eksplisit — bukan data karangan, yang tak bisa
+   dibedakan dari data sungguhan.
 
 Menambah kind bukan pekerjaan satu file: kind baru harus masuk `WHITELISTED_KINDS`, punya
 renderer di `Preview.tsx`, punya data seed, **dan** disebut di system prompt — bila tidak,
@@ -487,11 +492,17 @@ harga, atau tombol "top up".
 ```bash
 # Dari root
 npm run dev:all        # editor (:5180) + orchestrator (:5181) bersama
-npm test               # vitest di semua workspace — 288 test
+npm test               # vitest di semua workspace — 683 test
 npm run typecheck      # tsc --noEmit di semua workspace
 npm run fake-llm       # provider LLM palsu, tanpa API key
 npm run smoke          # smoke end-to-end terhadap provider palsu
 npm run check:branches # penjaga invarian ID-preservation
+
+# Harness yang dijalankan langsung (menyalakan prosesnya sendiri)
+node tools/smoke-interview.mjs       # wawancara → PRD → diagram, lewat browser
+node tools/e2e-interview-resume.mjs  # terhadap provider ASLI; menolak bila fake aktif
+node tools/e2e-fake-stack.mjs        # 3 server terisolasi di port 529x, lalu Ctrl-C
+node tools/e2e-fake-scenarios.mjs    # 12 skenario, di terminal kedua
 
 # Dari apps/orchestrator/
 npm run dev              # Node + tsx watch, :5181 — inner loop cepat
@@ -541,11 +552,16 @@ database dan aplikasi full-stack yang diterbitkan ke Cloudflare. Monorepo-nya te
 editor React (`apps/editor`), orchestrator Hono di Cloudflare Workers (`apps/orchestrator`), dan
 kontrak Zod bersama (`packages/schema`). Hari ini yang berjalan end-to-end adalah CRUD proyek di
 D1, generate dan revisi melalui LLM-Kita dengan model `gpt-6-luna` dan validasi Zod, editor
-visual gratis, serta 288 unit test yang hijau. Yang masih simulasi atau terbatas: publish
-(baru `setTimeout`), pustaka komponen (hanya `navbar`, `stat`, `table`, dengan baris tabel
-hardcoded), autentikasi (ditunda sesuai keputusan mentor 2026-11-24), generator DDL, dan
-provisioning Cloudflare per proyek. Prioritas berikutnya adalah membangun AI Chief of Staff —
-sesi tanya-jawab terstruktur 3–5 pertanyaan tajam per putaran — yang menghasilkan PRD lengkap
-plus diagram Mermaid user flow, lalu memakai hasilnya untuk generate website end-to-end dengan
-konten rich, dan akhirnya mengganti publish simulasi dengan integrasi Cloudflare Pages/D1
-sungguhan.
+visual gratis, **AI Chief of Staff** yang menggali kebutuhan lewat tanya-jawab terstruktur lalu
+menghasilkan PRD 8 seksi plus diagram Mermaid (di-sanitasi, dirender lazy sebagai SVG), serta
+**683 unit test** yang hijau. Brief dari wawancara kini juga menggerakkan `/generate`, sehingga
+PRD dan skema duduk di baris proyek yang sama. Yang masih simulasi atau terbatas: publish (baru
+`setTimeout`), pustaka komponen (hanya `navbar`, `stat`, `table` — ini batas bentuk yang
+tersisa, karena baris tabel sudah berasal dari PRD), autentikasi (ditunda sesuai keputusan
+mentor 2026-11-24), generator DDL, dan provisioning Cloudflare per proyek. Prioritas berikutnya
+adalah memperluas pustaka komponen agar hasil generate punya konten rich, lalu mengganti
+publish simulasi dengan integrasi Cloudflare Pages/D1 sungguhan.
+
+**Catatan batas biaya:** anggaran 6 panggilan wawancara membatasi **satu transcript**, bukan
+satu orang. Tidak ada kuota per pengguna; memuat ulang halaman memulai dari nol. Penahan
+biaya yang sebenarnya tetap `FEATURE_GENERATE_ENABLED`.

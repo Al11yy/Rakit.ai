@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { LIMITS, WHITELISTED_KINDS, llmEnvelopeSchema, uiBlockSchema } from './contract'
+import {
+  LIMITS,
+  WHITELISTED_KINDS,
+  llmEnvelopeSchema,
+  projectSchema,
+  uiBlockSchema,
+} from './contract'
 import { ContractError, parseProject, parseProjects, toIssues } from './parse'
 
 const validBlock = { id: 'b-s1', kind: 'stat', title: 'Transaksi', body: '47' }
@@ -85,6 +91,70 @@ describe('block contract', () => {
     for (const accent of ['warn', 'action', 'ok'] as const) {
       expect(uiBlockSchema.safeParse({ id: 'b1', kind: 'stat', accent }).success).toBe(true)
     }
+  })
+
+  /**
+   * `rows` replaces the hardcoded sample rows the preview used to render for every project.
+   * These tests pin the two properties that make the replacement honest: a table may carry
+   * data, and nothing else may.
+   */
+  it('accepts rows on a table block (AC-5.2)', () => {
+    const parsed = uiBlockSchema.parse({
+      id: 'b1',
+      kind: 'table',
+      body: 'Nama · Layanan',
+      rows: [['Siti', 'Cukur'], ['Budi', 'Cukur + Cuci']],
+    })
+    expect(parsed.rows).toEqual([['Siti', 'Cukur'], ['Budi', 'Cukur + Cuci']])
+  })
+
+  it('normalises an absent or null rows to undefined', () => {
+    expect(uiBlockSchema.parse({ id: 'b1', kind: 'table' }).rows).toBeUndefined()
+    expect(uiBlockSchema.parse({ id: 'b1', kind: 'table', rows: null }).rows).toBeUndefined()
+  })
+
+  it('rejects rows on a kind that does not render them', () => {
+    expect(uiBlockSchema.safeParse({ id: 'b1', kind: 'stat', rows: [['x']] }).success).toBe(false)
+    expect(uiBlockSchema.safeParse({ id: 'b2', kind: 'navbar', rows: [['x']] }).success).toBe(
+      false,
+    )
+  })
+
+  it('enforces the row and cell caps (bounded parsing)', () => {
+    const tooManyRows = Array.from({ length: LIMITS.maxBlockRows + 1 }, () => ['x'])
+    expect(uiBlockSchema.safeParse({ id: 'b1', kind: 'table', rows: tooManyRows }).success).toBe(
+      false,
+    )
+
+    const tooManyCells = [Array.from({ length: LIMITS.maxCellsPerRow + 1 }, () => 'x')]
+    expect(uiBlockSchema.safeParse({ id: 'b1', kind: 'table', rows: tooManyCells }).success).toBe(
+      false,
+    )
+
+    const longCell = [['x'.repeat(LIMITS.maxCellLength + 1)]]
+    expect(uiBlockSchema.safeParse({ id: 'b1', kind: 'table', rows: longCell }).success).toBe(false)
+  })
+
+  /**
+   * The compatibility guarantee, stated as a test. Every project stored before `rows` existed
+   * has table blocks without it, and those rows must keep parsing — a required field would turn
+   * the whole existing dataset into validation errors on next read.
+   */
+  it('parses a stored project whose table blocks predate the rows field', () => {
+    const legacy = {
+      id: 'p1',
+      name: 'Lama',
+      slug: 'lama',
+      screens: [
+        {
+          id: 's1',
+          name: 'Kasir',
+          blocks: [{ id: 'b1', kind: 'table', title: 'Pasien', body: 'Nama · Alergi' }],
+        },
+      ],
+    }
+    const parsed = projectSchema.parse(legacy)
+    expect(parsed.screens[0].blocks[0].rows).toBeUndefined()
   })
 
   it('strips unknown keys rather than passing them through', () => {

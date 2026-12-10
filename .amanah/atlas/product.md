@@ -2,8 +2,8 @@
 
 > **Source of truth**: `prd_ai_first_app_builder.md` (Draft v1.0) for the intended product,
 > `PRODUCT.md` for the design brief, and `apps/` + `packages/` for what actually runs.
-> **Regenerated from code on 2026-11-18; re-verified 2026-11-20; priority re-aligned 2026-11-24**
-> (model `gpt-6-luna`, auth deferred, Chief-of-Staff roadmap, 288 tests).
+> **Regenerated from code on 2026-11-18; re-verified 2026-11-20; priority re-aligned 2026-11-24;
+> refreshed 2026-12-01** (model `gpt-6-luna`, auth deferred, Chief of Staff shipped, 683 tests).
 > Where this file and the code disagree, the code wins — then fix this file.
 
 ## What Is This?
@@ -37,7 +37,8 @@ built UI is **Rakit.ai**; the PRD still calls it `[Nama Platform/Codename]`.
 | Billing (coins, Midtrans) | **Deferred** — vision only; no code, no tables |
 
 Generation and revision are real and verified against the live provider (`gpt-6-luna`), with
-288 tests passing across 17 files. Publish is not real, and the generated output is
+683 tests passing across 26 files. The requirements interview, its PRD and the Mermaid diagram
+are built and drive generation. Publish is not real, and the generated output is still
 deliberately thin until the component library grows.
 
 **Priority order (2026-11-24 mentor decision)** — auth moved *behind* the product flow:

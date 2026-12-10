@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { INTERVIEW_LIMITS, SKIPPED_ANSWER } from '../../lib/contract'
-import { useBuilder } from '../../store/useBuilder'
+import { useBuilder, type InterviewStageView } from '../../store/useBuilder'
 import { ActionButton } from '../ui/Button'
 import { IconChat } from '../ui/Icons'
 import { PrdPanel } from './PrdPanel'
@@ -26,16 +26,212 @@ import { PrdPanel } from './PrdPanel'
  * user's real question ("can I keep going?"). It never says "per akun" or names a price: the cap
  * bounds one transcript, and copy that implied otherwise would be a claim the code cannot keep.
  */
-function BudgetLine({ spent, remaining, max }: { spent: number; remaining: number; max: number }) {
-  const tight = remaining <= 1
+function BudgetLine({
+  spent,
+  remaining,
+  max,
+  failed,
+  reserved = 0,
+}: {
+  spent: number
+  remaining: number
+  max: number
+  /**
+   * How much of `spent` bought nothing.
+   *
+   * Shown because a budget that moves without a new round appearing looks like a defect, and
+   * the alternative the user reaches for is to press the button again — which is the one action
+   * that makes it worse. Naming the charged failure turns an unexplained number into a reason to
+   * wait rather than retry.
+   */
+  failed: number
+  /**
+   * Of the remaining calls, the ones the pipeline is holding for its own unfinished stages.
+   *
+   * Defaults to zero because most callers are rendering a transcript, where the server sends no
+   * reserve at all. Where it *is* sent, showing it is the difference between "you have 2 calls"
+   * and the truth after a refresh mid-finalisation: those two are already spoken for, and a
+   * button that offered them would be refused by the runner.
+   */
+  reserved?: number
+}) {
+  /**
+   * `tight` becomes true when every remaining call is reserved away. That is the state where
+   * pressing "Kirim jawaban" is pointless, so it deserves the warning colour even though
+   * `remaining` itself is not zero.
+   */
+  const spendable = remaining - reserved
+  const tight = spendable <= 0
   return (
     <p
       className={`tnum font-mono text-[11.5px] ${tight ? 'text-warn-ink' : 'text-ink-meta'}`}
       aria-live="polite"
     >
       {remaining} dari {max} panggilan tersisa · {spent} terpakai
+      {reserved > 0 ? ` · ${reserved} untuk sisa PRD` : ''}
+      {failed > 0 ? ` · ${failed} gagal` : ''}
     </p>
   )
+}
+
+/**
+ * A finalisation that stopped before the brief existed.
+ *
+ * The server does four stages, in order, one paid call each: `prd-core`, `prd-supplement`, then
+ * the optional `diagram`, then a free assembly. A failure at any of them leaves the earlier
+ * artifacts **stored**, which is why resuming is cheap: `assemble` and any completed stage answer
+ * `cached` and cost nothing, so pressing "Lanjutkan" pays only for the stage that failed.
+ *
+ * That is the whole reason this screen exists instead of reusing the first-round failure screen.
+ * Its button says "Coba lagi" and calls `submitAnswers([])`, which would ask for a fresh question
+ * round — charging a call to re-ask questions the user has already answered, and then still
+ * needing the finalisation on top. Resuming is the action that matches the state.
+ *
+ * `diagramSkipped` is surfaced here as well as on the finished panel: a diagram failure is the
+ * one stage the loop walks past, so a run that ended early *because* of the diagram is usually
+ * waiting on assembly rather than on the diagram itself.
+ */
+function FinalizationInterrupted() {
+  const interview = useBuilder((s) => s.interview)
+  const running = interview.state === 'running'
+
+  /**
+   * The stage that stopped the PRD, when the server's report names one.
+   *
+   * Read from `stages` rather than from `error`, and the difference is a refresh: `error` is
+   * this client's memory of a call *it* made, so after a reload it is `null` even though the run
+   * is still sitting on a failed stage. The run's own rows survive a reload because they live in
+   * the database. That is what makes "Bagian pelengkap PRD gagal" sayable on a page that never
+   * called the provider.
+   *
+   * First match, not last: the pipeline walks stages in order and stops at the first failure, so
+   * an earlier failure is the cause of everything after it.
+   */
+  const failedStage = interview.stages.find((stage) => stage.blocked)
+
+  return (
+    <section className="mx-auto w-full max-w-[720px] px-6 py-10">
+      <div className="flex items-center gap-2">
+        <IconChat className="h-4 w-4 text-ink-meta" />
+        <h1 className="text-title font-semibold">
+          {failedStage === undefined
+            ? 'PRD belum selesai'
+            : `${failedStage.label} belum selesai`}
+        </h1>
+      </div>
+      <p className="mt-1.5 text-body leading-6 text-ink-muted">
+        {failedStage === undefined ? (
+          <>
+            Wawancara Anda tersimpan lengkap. Penyusunan PRD berhenti di tengah, dan bisa
+            dilanjutkan dari tahap terakhir — tahap yang sudah selesai tidak dihitung ulang.
+          </>
+        ) : (
+          <>
+            Wawancara Anda tersimpan lengkap. Tahap <strong>{failedStage.label}</strong> gagal,
+            sehingga PRD belum bisa disusun. Tahap yang sudah selesai tidak dihitung ulang.
+          </>
+        )}
+      </p>
+      {interview.stages.length > 0 && (
+        <div className="mt-4">
+          <StageList stages={interview.stages} />
+        </div>
+      )}
+      {interview.error !== null && (
+        <div className="mt-3">
+          <ErrorNote message={interview.error} />
+        </div>
+      )}
+      <div className="mt-3">
+        <BudgetLine
+          spent={interview.budget.spent}
+          remaining={interview.budget.remaining}
+          max={interview.budget.maxProviderCalls}
+          failed={interview.failedCalls}
+          reserved={interview.budget.reserved}
+        />
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <ActionButton
+          variant="primary"
+          onClick={() => void useBuilder.getState().resumeFinalization()}
+          disabled={running || !interview.canSpendCall}
+        >
+          {running ? 'Melanjutkan…' : 'Lanjutkan penyusunan'}
+        </ActionButton>
+      </div>
+      <p className="mt-2 text-[11.5px] leading-5 text-ink-meta">
+        {failedStage === undefined
+          ? 'Melanjutkan akan mencoba ulang tahap yang belum selesai, dan itu memakai satu panggilan.'
+          : `Melanjutkan akan mencoba ulang ${failedStage.label.toLowerCase()}, dan itu memakai satu panggilan.`}
+      </p>
+    </section>
+  )
+}
+
+/**
+ * The run's stages, in pipeline order, as the server reported them.
+ *
+ * Every row is rendered, including the ones that finished: the useful information here is not
+ * only *where* it stopped but *how far it got*, and a list that hid the done rows would make a
+ * run that failed on its last stage look identical to one that failed on its second. Order is
+ * the server's, which walks the pipeline, so no sorting happens here.
+ *
+ * Status is carried by both colour and text. Colour alone would leave the three states
+ * indistinguishable to anyone who cannot separate the hues, and the label is what makes the row
+ * readable at all — a coloured dot with no word next to it is a puzzle, not a status.
+ */
+function StageList({ stages }: { stages: InterviewStageView[] }) {
+  return (
+    <ol className="flex flex-col gap-1.5" aria-label="Tahap penyusunan PRD">
+      {stages.map((stage, index) => {
+        const tone =
+          stage.status === 'done'
+            ? 'text-ink-muted'
+            : stage.blocked
+              ? 'text-danger-ink'
+              : 'text-ink-meta'
+        return (
+          <li
+            /**
+             * Keyed by position, not by stage name. A stage may legitimately appear more than
+             * once — `generate.screens` runs in batches sharing one stage name — and while an
+             * interview run has one row per stage today, a key that assumes uniqueness is the
+             * kind of thing that breaks silently the first time a stage gains a second part:
+             * React would warn, or worse, reuse one row's DOM for the other.
+             *
+             * Safe as a key because this list is never reordered or filtered — it is the
+             * server's order, rendered as-is.
+             */
+            key={index}
+            className="flex items-center justify-between gap-3 text-meta leading-5"
+          >
+            <span className={stage.blocked ? 'font-medium text-danger-ink' : 'text-ink-muted'}>
+              {stage.label}
+            </span>
+            <span className={`shrink-0 text-[11.5px] font-medium ${tone}`}>
+              {STAGE_STATUS_LABELS[stage.status]}
+            </span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/**
+ * The one-word status shown beside each stage.
+ *
+ * A closed map rather than a ternary chain so a status added to the server's vocabulary fails
+ * at the type level here instead of rendering as a blank cell.
+ */
+const STAGE_STATUS_LABELS: Record<InterviewStageView['status'], string> = {
+  pending: 'menunggu',
+  running: 'berjalan',
+  done: 'selesai',
+  failed: 'gagal',
+  refused: 'ditolak',
+  cancelled: 'dibatalkan',
 }
 
 /** A failed call is recoverable: the transcript is intact, so the answer is "try again". */
@@ -64,8 +260,27 @@ function IdeaForm() {
   const submitAnswers = useBuilder((s) => s.submitAnswers)
   const state = useBuilder((s) => s.interview.state)
   const error = useBuilder((s) => s.interview.error)
+  /**
+   * Seeded from the transcript, not from `''`.
+   *
+   * A restored transcript that never got its first round lands back on this form; starting from
+   * an empty box would show a blank field for an idea the store already has, and the user would
+   * have to retype it to continue.
+   */
+  const storedIdea = useBuilder((s) => s.interview.idea)
 
-  const [idea, setIdea] = useState('')
+  const [idea, setIdea] = useState(storedIdea)
+  /**
+   * `useState` only reads its argument on the first render, so switching between two projects
+   * that both sit on this form would keep the first one's text. Adjusting during render (rather
+   * than in an effect) is the documented way to reset state when an external value changes, and
+   * it avoids painting the stale idea for a frame first.
+   */
+  const [seededFrom, setSeededFrom] = useState(storedIdea)
+  if (storedIdea !== seededFrom) {
+    setSeededFrom(storedIdea)
+    setIdea(storedIdea)
+  }
   const running = state === 'running'
 
   /**
@@ -177,6 +392,8 @@ function QuestionRound() {
           spent={interview.budget.spent}
           remaining={interview.budget.remaining}
           max={interview.budget.maxProviderCalls}
+          failed={interview.failedCalls}
+          reserved={interview.budget.reserved}
         />
       </header>
 
@@ -397,11 +614,19 @@ export function InterviewView() {
               spent={interview.budget.spent}
               remaining={interview.budget.remaining}
               max={interview.budget.maxProviderCalls}
+              failed={interview.failedCalls}
+              reserved={interview.budget.reserved}
             />
           </div>
 
           <PrdPanel
             prd={interview.brief.prd}
+            /**
+             * `??` would treat an absent diagram as a reason to fall back, but there is nothing
+             * to fall back to and no default that is not an invention. Passing `undefined`
+             * through lets the panel state the absence, which is the truthful render for a brief
+             * whose diagram was dropped.
+             */
             mermaid={interview.mermaid ?? interview.brief.mermaid}
             projectName={project?.name}
           />
@@ -410,6 +635,34 @@ export function InterviewView() {
             <RevisionBox />
           </div>
         </div>
+      </div>
+    )
+  }
+
+  /**
+   * A finalisation that stopped part-way.
+   *
+   * Distinct from the "Wawancara terhenti" screen below, and the distinction is the point: there
+   * the transcript never got its first round, so the only useful action is to ask again. Here the
+   * answers exist and are saved, three of four stages may already be done, and the remaining work
+   * is resumable — pressing "ask again" instead would spend a call re-deriving questions the user
+   * has already answered.
+   *
+   * Branches on `finalizing`, which the store sets when the PRD is requested and clears when one
+   * arrives, rather than inferring it from `projectId` plus an absent brief. That inference looked
+   * right and was not: every question round now carries a project id, and a round whose questions
+   * have just been answered is momentarily "a project, no questions, no brief" too — which would
+   * have shown this screen in the middle of a healthy interview.
+   *
+   * `projectId` is required as well, and not merely because resuming needs it: without one there
+   * is no run to advance, so "Lanjutkan penyusunan" would be a button that does nothing. That
+   * state is a first call that never reached the server, and the first-round screen below — whose
+   * action really is the right one there — is the honest render.
+   */
+  if (interview.brief === undefined && interview.finalizing && interview.projectId !== undefined) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <FinalizationInterrupted />
       </div>
     )
   }

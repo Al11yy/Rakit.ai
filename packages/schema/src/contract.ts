@@ -1,5 +1,11 @@
 import { z } from 'zod'
-import { interviewBriefSchema } from './interview'
+import { idSchema, MAX_ID_LENGTH } from './ids'
+import { interviewBriefSchema, interviewTranscriptSchema } from './interview'
+
+// Re-exported so every existing `from './contract'` import — and the package's public surface —
+// keeps working unchanged. A separate `export ... from` would not bind `idSchema` locally, and
+// this module uses it below.
+export { idSchema }
 
 /**
  * The one authoritative list of component kinds the model may emit.
@@ -42,6 +48,14 @@ const isWhitelistedKind = (value: unknown): value is BlockKind =>
 const ACCENT_KINDS = new Set<BlockKind>(['stat'])
 
 /**
+ * Kinds that render `rows`. Only `TableBlock` (Preview.tsx) does.
+ *
+ * Declared beside `ACCENT_KINDS` rather than inline so the two kind-specific rules read as the
+ * same rule, and so adding a kind that carries data means editing one visible place.
+ */
+const ROWS_KINDS = new Set<BlockKind>(['table'])
+
+/**
  * Enforced caps. Every array carries one of these, which is also what keeps parse time
  * bounded regardless of what the model returns (see the memory-exhaustion advisory that
  * affects unbounded array parsing).
@@ -53,18 +67,33 @@ export const LIMITS = {
   maxColumnsPerTable: 64,
   maxTitleLength: 120,
   maxBodyLength: 2_000,
-  maxIdLength: 64,
+  /** Single source is `ids.ts`, which `interview.ts` can also reach without a cycle. */
+  maxIdLength: MAX_ID_LENGTH,
+  /**
+   * Table-block sample rows.
+   *
+   * Bounded hard, and by two numbers rather than one, because these rows travel inside the
+   * project document and that document is written to D1 on every revision. The generation body
+   * limit is 32 kB (`BODY_LIMIT_BYTES` in the orchestrator's app.ts) and an unbounded row array
+   * is the one field a model can inflate without limit — five tables of twenty 60-character
+   * cells is already ~6 kB.
+   *
+   * 6 x 8 keeps a full-width table readable in the preview (more rows only scroll) and the whole
+   * worst case near 3 kB per table.
+   */
+  maxBlockRows: 6,
+  maxCellsPerRow: 8,
+  maxCellLength: 60,
 } as const
 
 /**
  * Identifier rule. Loose enough for ULIDs, slugs and `b-` prefixed seed ids, but no
  * whitespace and no angle brackets — an id is a key, never content.
+ *
+ * The definition itself moved to `ids.ts` so `interview.ts` can validate a stored project id
+ * without importing this module back (which would be a cycle). See the import at the top of this
+ * file, which both binds it locally and re-exports it.
  */
-const idSchema = z
-  .string()
-  .min(1, 'id must not be empty')
-  .max(LIMITS.maxIdLength, `id must be at most ${LIMITS.maxIdLength} characters`)
-  .regex(/^[A-Za-z0-9_.:-]+$/, 'id may only contain letters, digits, and . _ : -')
 
 /**
  * Optional text. `.nullish()` accepts both `null` and absent; the transform normalises
@@ -111,6 +140,38 @@ const blockSchema = z
     }),
     title: optionalText(LIMITS.maxTitleLength),
     body: optionalText(LIMITS.maxBodyLength),
+    /**
+     * The table's data cells: one array per row, one string per cell.
+     *
+     * Named `rows` on a *block* while `tableSchema` already uses `rows` for a row *count* on a
+     * table. The two never meet — a block is UI, a table is the data model — but the collision is
+     * real enough to be worth stating: this field holds values, that one holds a number.
+     *
+     * Only `kind: "table"` may carry it, enforced below for the same reason `accent` is: a field
+     * the renderer ignores is a field that teaches a future author to populate it and expect it to
+     * appear. `NavBlock` and `StatBlock` read `body`, so a `rows` on either would render nothing.
+     *
+     * Optional, and it must stay that way. Every project stored before this field existed has
+     * table blocks without it, and `projectSchema` parses those rows in full — a required field
+     * would turn every one of them into a validation error. A block with no rows renders its
+     * header and an explicit empty state, rather than the invented content this field replaces.
+     *
+     * `null` is normalised away like `optionalText` does, so renderers branch once.
+     */
+    rows: z
+      .array(
+        z
+          .array(
+            z
+              .string()
+              .max(LIMITS.maxCellLength, `cell must be at most ${LIMITS.maxCellLength} characters`),
+          )
+          .max(LIMITS.maxCellsPerRow),
+      )
+      .max(LIMITS.maxBlockRows)
+      .nullish()
+      .transform((v) => v ?? undefined)
+      .optional(),
     // Same optional-after-transform shape as `optionalText`, for the same reason.
     accent: z
       .enum(ACCENT_VALUES)
@@ -124,6 +185,18 @@ const blockSchema = z
         code: 'custom',
         path: ['accent'],
         message: `accent is not supported on kind "${block.kind}"`,
+      })
+    }
+    /**
+     * Same rule as `accent`, applied to the other kind-specific field. A `rows` on a `stat` is
+     * dropped by the renderer, so accepting it would let the model believe it had supplied data
+     * that the screen never shows.
+     */
+    if (block.rows !== undefined && !ROWS_KINDS.has(block.kind)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rows'],
+        message: `rows is not supported on kind "${block.kind}"`,
       })
     }
   })
@@ -207,6 +280,34 @@ export const projectSchema = z
       .nullish()
       .transform((v) => v ?? undefined)
       .optional(),
+    /**
+     * The interview in progress, or absent.
+     *
+     * Stored on the project for the same reason `brief` is: a refresh must not cost the user the
+     * transcript they built, and the project document is already the unit that is read and written
+     * whole. No migration accompanies this — D1 keeps the document as one JSON blob, so a new
+     * optional key needs no DDL.
+     *
+     * Optional for the same reason as `brief`: every row written before this feature has none.
+     * Present-but-unfinished is the normal state here, which is exactly why this is separate from
+     * `brief` rather than folded into it — a half-finished transcript is not a PRD.
+     */
+    interview: interviewTranscriptSchema
+      .nullish()
+      .transform((v) => v ?? undefined)
+      .optional(),
+    /**
+     * The server's revision counter, as last read.
+     *
+     * Server-owned and informational: it is stamped onto every project this server reads and is
+     * what a client sends back as `baseRevision` on `PUT` to detect a lost update. It is
+     * `optional` because it is absent from every stored document — the counter lives in the
+     * `projects.revision` column, not in the JSON — and because a client-built project literal
+     * (a seed, a test fixture) has no revision to state.
+     *
+     * It is stripped before storage, so a client cannot write its own counter.
+     */
+    revision: z.number().int().nonnegative().optional(),
   })
   // Blocks were checked per screen; screens were checked against nothing. Duplicate screen
   // ids break React keys across the whole preview, which is worse than within one screen.

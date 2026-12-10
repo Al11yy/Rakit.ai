@@ -23,6 +23,9 @@ const CONFIG: LlmConfig = {
   baseUrl: 'https://llm.test/v1',
   model: 'test-model',
   timeoutMs: 200,
+  // Unused by the adapter, which is bounded by the caller's signal; present because `LlmConfig`
+  // now names it and a fixture that omitted it would fail to typecheck rather than at runtime.
+  timeoutMsFinalize: 200,
   maxTokensGenerate: 8_000,
   maxTokensRevise: 12_000,
 }
@@ -58,7 +61,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const client = () => new OpenAiCompatibleClient(CONFIG)
+const client = (overrides: Partial<LlmConfig> = {}) =>
+  new OpenAiCompatibleClient({ ...CONFIG, ...overrides })
 
 describe('OpenAiCompatibleClient', () => {
   it('returns content and usage on 200', async () => {
@@ -124,6 +128,107 @@ describe('OpenAiCompatibleClient', () => {
   })
 
   /**
+   * Regression: a gateway 504 was retried like any other 5xx.
+   *
+   * This cost the full failure twice over. The recorded incidents were 115 218 ms and 114 190 ms
+   * — two ~57 s gateway timeouts per request, `providerStatus: 504` each time. The retry
+   * re-sends the same oversized finalisation and waits out the same gateway budget, so it cannot
+   * succeed; it only doubles the wait for an answer already known to be unobtainable.
+   *
+   * The call count is the assertion that matters. A retried 504 is not a slower failure, it is a
+   * second paid request.
+   */
+  it('does NOT retry a gateway 504 and makes exactly one call (regression)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}, { status: 504 }))
+
+    const error = await client()
+      .complete(request())
+      .catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(LlmProviderError)
+    expect((error as LlmProviderError).providerStatus).toBe(504)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  /** 500, 502 and 503 must keep the retry the previous rule gave them. */
+  it.each([500, 502, 503])('still retries a %i exactly once', async (status) => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({}, { status }))
+      .mockResolvedValueOnce(jsonResponse(okBody()))
+
+    await expect(client().complete(request())).resolves.toBeDefined()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  /**
+   * A gateway can report a failure inside a `200`, and that shape used to be misreported.
+   *
+   * LLM-Kita does this whenever no provider is bound to the model: about a minute in, it sends
+   * `{"error":{"message":"No provider is configured for this model right now.",
+   * "type":"server_error"}}` with status 200. The old reader only knew "there is no
+   * `choices[0].message.content`", so it raised `LLM_MALFORMED` — blaming our parsing for a
+   * provider condition — and, because the status was a success, the retry policy never ran.
+   *
+   * Measured against the live gateway: 4 of 8 finalisation-equivalent requests came back this
+   * way. Reporting it as retryable is what lets the second attempt (which the adapter already
+   * makes) cover a momentary routing gap.
+   */
+  it('treats a 200 error envelope as a retryable provider failure, not a malformed body', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          error: {
+            message: 'No provider is configured for this model right now.',
+            type: 'server_error',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(okBody('{"ok":true}')))
+
+    const result = await client().complete(request())
+
+    expect(result.content).toBe('{"ok":true}')
+    // One retry: the error envelope is transient, unlike a body that really was unparseable.
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a persistent 200 error envelope as LLM_UNAVAILABLE', async () => {
+    /**
+     * A fresh `Response` per attempt, not `mockResolvedValue`: a body can only be read once, so
+     * a shared instance would make the second attempt fail on "body already read" and hide the
+     * cause under a transport error.
+     */
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({
+        error: { message: 'No provider is configured for this model right now.', type: 'server_error' },
+      }),
+    )
+
+    const error = await client()
+      .complete(request())
+      .catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(LlmProviderError)
+    // Not LLM_MALFORMED: nothing about the response was malformed.
+    expect((error as LlmProviderError).code).toBe('LLM_UNAVAILABLE')
+    // The gateway's own wording is kept for the log, since it names the real cause.
+    expect((error as LlmProviderError).cause).toContain('No provider is configured')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  /** A body with neither content nor an error envelope is still malformed, and not retried. */
+  it('still reports a 200 with no content and no error as LLM_MALFORMED, without retrying', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ choices: [] }))
+
+    const error = await client()
+      .complete(request())
+      .catch((e: unknown) => e)
+
+    expect((error as LlmMalformedError).code).toBe('LLM_MALFORMED')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  /**
    * Property 9. The assertion on call count is the whole point — a retried 401 is an
    * operational hazard, not just a slower failure.
    */
@@ -154,6 +259,92 @@ describe('OpenAiCompatibleClient', () => {
     )
 
     await expect(client().complete(request())).rejects.toBeInstanceOf(LlmTimeoutError)
+  })
+
+  describe('per-request timeout (b): remaining budget, not an absolute deadline', () => {
+    const hangingFetch = () =>
+      fetchMock.mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              const abort = new Error('aborted')
+              abort.name = 'AbortError'
+              reject(abort)
+            })
+          }),
+      )
+
+    /**
+     * The configured timeout is 200 ms. A request asking for 40 ms must give up at ~40 ms, not
+     * at 200 ms — otherwise the field would be accepted and silently ignored, which is worse than
+     * not having it.
+     */
+    it('honours a per-request timeout shorter than the configured default', async () => {
+      hangingFetch()
+
+      const started = Date.now()
+      const error = await client({ timeoutMs: 200 })
+        .complete({ ...request(), timeoutMs: 40 })
+        .catch((e: unknown) => e)
+      const elapsed = Date.now() - started
+
+      expect(error).toBeInstanceOf(LlmTimeoutError)
+      expect((error as LlmTimeoutError).timeoutMs).toBe(40)
+      expect(elapsed).toBeLessThan(200)
+    })
+
+    /**
+     * The reported number must be the one actually waited. An error naming 200 ms for an attempt
+     * bounded at 40 ms misdirects exactly the investigation it exists to help.
+     */
+    it('reports the per-request timeout, not the configured one', async () => {
+      hangingFetch()
+
+      const error = await client({ timeoutMs: 200 })
+        .complete({ ...request(), timeoutMs: 30 })
+        .catch((e: unknown) => e)
+
+      expect((error as LlmTimeoutError).timeoutMs).toBe(30)
+      expect((error as LlmTimeoutError).layer).toBe('client')
+    })
+
+    it('falls back to the configured timeout when the request names none', async () => {
+      hangingFetch()
+
+      const error = await client({ timeoutMs: 60 })
+        .complete(request())
+        .catch((e: unknown) => e)
+
+      expect((error as LlmTimeoutError).timeoutMs).toBe(60)
+    })
+
+    /**
+     * A caller that has run out of budget passes 0 or negative. `setTimeout(0)` fires on the next
+     * tick without ever attempting the call, so the bound is clamped to 1 ms — the attempt still
+     * happens and still fails as a timeout, rather than aborting before it starts.
+     */
+    it('still attempts the call when the remaining budget is zero or negative', async () => {
+      hangingFetch()
+
+      const error = await client({ timeoutMs: 200 })
+        .complete({ ...request(), timeoutMs: 0 })
+        .catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(LlmTimeoutError)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    /** A duration is consumed from now, so it must not shrink the second attempt to instant. */
+    it('reuses the same budget on the retry rather than treating it as a deadline', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({}, { status: 503 }))
+        .mockResolvedValueOnce(jsonResponse(okBody()))
+
+      await expect(
+        client({ timeoutMs: 200 }).complete({ ...request(), timeoutMs: 100 }),
+      ).resolves.toBeDefined()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
   })
 
   it('throws LlmMalformedError when the body is an HTML error page', async () => {
@@ -307,5 +498,170 @@ describe('M-4: retry backoff defaults', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     vi.useRealTimers()
+  })
+})
+
+/**
+ * Provider observability.
+ *
+ * The lines these tests assert on are the only record of what the provider actually did. Before
+ * them, a finalisation timeout produced no provider-side evidence at all: the route logged
+ * `request.failed` with a code of `LLM_TIMEOUT`, and nothing said whether the provider was slow,
+ * unreachable, or answered with a status — nor how long the call really took.
+ *
+ * Two properties matter beyond the field list. Logging is opt-in, so `/generate` and `/revise`
+ * must stay silent; and no line may ever carry prompt text, answer text, or the API key, since a
+ * log is a place data goes to be forgotten about.
+ */
+describe('provider logging', () => {
+  const logged = () => ({
+    log: vi.spyOn(console, 'log').mockImplementation(() => {}),
+    warn: vi.spyOn(console, 'warn').mockImplementation(() => {}),
+    error: vi.spyOn(console, 'error').mockImplementation(() => {}),
+  })
+
+  /** Every line emitted through any level, parsed. */
+  const lines = (spies: ReturnType<typeof logged>): Record<string, unknown>[] =>
+    [spies.log, spies.warn, spies.error].flatMap((spy) =>
+      spy.mock.calls.map((call) => JSON.parse(String(call[0])) as Record<string, unknown>),
+    )
+
+  const traced = (): LlmRequest => ({ ...request(), requestId: 'abc12345', operation: 'interview' })
+
+  it('logs one line per successful call, with tokens, stop reason and duration', async () => {
+    const spies = logged()
+    fetchMock.mockResolvedValueOnce(jsonResponse(okBody('{"a":1}', 'stop')))
+
+    await client().complete(traced())
+
+    expect(lines(spies)).toEqual([
+      expect.objectContaining({
+        level: 'info',
+        event: 'llm.call',
+        requestId: 'abc12345',
+        operation: 'interview',
+        model: 'test-model',
+        maxTokens: 100,
+        attempts: 1,
+        inputTokens: 11,
+        outputTokens: 22,
+        finishReason: 'stop',
+        providerStatus: 200,
+      }),
+    ])
+    expect(typeof lines(spies)[0]?.durationMs).toBe('number')
+  })
+
+  it('records a truncation as finishReason "length" rather than as a failure', async () => {
+    const spies = logged()
+    fetchMock.mockResolvedValueOnce(jsonResponse(okBody('{"a":', 'length')))
+
+    // A truncated body still parses as a completion; the caller turns it into a 422 later. The
+    // log has to say *why*, because that is what distinguishes "raise max_tokens" from
+    // "rephrase the prompt".
+    await client().complete(traced())
+
+    expect(lines(spies)[0]).toMatchObject({ event: 'llm.call', finishReason: 'length' })
+  })
+
+  it('attributes a client-layer timeout and reports no provider status', async () => {
+    const spies = logged()
+    /**
+     * Rejects on abort, mirroring a real fetch. A mock that merely never settles would make this
+     * test pass on a hang rather than on the adapter's timer, and would blame the wrong layer.
+     */
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            const abort = new Error('aborted')
+            abort.name = 'AbortError'
+            reject(abort)
+          })
+        }),
+    )
+
+    await expect(client().complete(traced())).rejects.toBeInstanceOf(LlmTimeoutError)
+
+    expect(lines(spies)).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        event: 'llm.failed',
+        requestId: 'abc12345',
+        code: 'LLM_TIMEOUT',
+        layer: 'client',
+        timeoutMs: 200,
+        // No response ever arrived, which is the evidence that separates "slow" from "rejected".
+        providerStatus: null,
+      }),
+    ])
+  })
+
+  it('records the provider status and cause for a non-retryable failure', async () => {
+    const spies = logged()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'nope' }, { status: 400 }))
+
+    await expect(client().complete(traced())).rejects.toBeInstanceOf(LlmProviderError)
+
+    expect(lines(spies)[0]).toMatchObject({
+      level: 'error',
+      event: 'llm.failed',
+      code: 'LLM_UNAVAILABLE',
+      providerStatus: 400,
+    })
+  })
+
+  it('counts both attempts when a retry succeeds', async () => {
+    const spies = logged()
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({}, { status: 500 }))
+      .mockResolvedValueOnce(jsonResponse(okBody()))
+
+    vi.useFakeTimers()
+    const promise = client().complete(traced())
+    await vi.advanceTimersByTimeAsync(2_000)
+    await promise
+    vi.useRealTimers()
+
+    // `attempts: 2` with a single success line is how an operator tells a provider that is
+    // degrading from one that is down.
+    expect(lines(spies)).toEqual([
+      expect.objectContaining({ event: 'llm.call', attempts: 2, providerStatus: 200 }),
+    ])
+  })
+
+  it('stays silent when no operation is named', async () => {
+    const spies = logged()
+    fetchMock.mockResolvedValueOnce(jsonResponse(okBody()))
+
+    // `/generate` and `/revise` pass no operation, so they must emit nothing new.
+    await client().complete(request())
+
+    expect(lines(spies)).toEqual([])
+  })
+
+  it('stays silent for a failure too, when no operation is named', async () => {
+    const spies = logged()
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 400 }))
+
+    await expect(client().complete(request())).rejects.toBeInstanceOf(LlmProviderError)
+
+    expect(lines(spies)).toEqual([])
+  })
+
+  it('never logs the API key, the prompt, or any message content', async () => {
+    const spies = logged()
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 400 }))
+
+    await expect(client().complete(traced())).rejects.toBeInstanceOf(LlmProviderError)
+
+    const raw = [spies.log, spies.warn, spies.error]
+      .flatMap((spy) => spy.mock.calls.map((call) => String(call[0])))
+      .join('\n')
+
+    // The system prompt, the user message and the credential must not appear in any form.
+    expect(raw).not.toContain(SENTINEL_KEY)
+    expect(raw).not.toContain('sys')
+    expect(raw).not.toContain('halo')
   })
 })

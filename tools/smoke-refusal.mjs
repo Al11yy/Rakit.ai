@@ -8,6 +8,14 @@
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
+import { assertSafeToDrive } from './smoke-guard.mjs'
+
+/**
+ * This script generates *and* revises, so it is the more expensive of the two smoke runs.
+ * The guard is the same one `smoke.mjs` uses; see `tools/smoke-guard.mjs` for what it checks
+ * and why it asks the server rather than reading `.env`.
+ */
+await assertSafeToDrive({ baseUrl: 'http://localhost:5180' })
 
 mkdirSync('tools/shots', { recursive: true })
 

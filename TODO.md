@@ -6,10 +6,11 @@ selanjutnya. Setiap butir merujuk file nyata di repo ini.
 **Legenda:** `[ ]` belum · `[~]` sebagian · `[x]` selesai
 **Prioritas:** **P0** menghalangi · **P1** inti MVP · **P2** penting tapi bisa menyusul · **P3** pemolesan
 
-> **Status ringkas (2026-11-24):** model LLM aktif **`gpt-6-luna`**; alur **generate + revisi
-> sudah diverifikasi end-to-end secara lokal**; **288 unit test** lulus (231 orchestrator +
-> 34 schema + 23 editor) dan `npm run typecheck` bersih di ketiga workspace. Konteks lengkap
-> untuk AI lain: `docs/PROJECT_HANDOFF_CONTEXT.md`.
+> **Status ringkas (2026-12-01):** model LLM aktif **`gpt-6-luna`**; alur **generate + revisi
+> sudah diverifikasi end-to-end secara lokal**; **AI Chief of Staff + PRD/Mermaid sudah
+> berjalan** (wawancara → PRD → skema pada proyek yang sama); **683 unit test** lulus (388
+> orchestrator + 139 schema + 156 editor) dan `npm run typecheck` bersih di ketiga workspace.
+> Konteks lengkap untuk AI lain: `docs/PROJECT_HANDOFF_CONTEXT.md`.
 
 > **Perubahan prioritas (2026-11-24, keputusan meeting mentor):** **Auth digeser ke belakang**
 > dan bukan lagi blocker P0. Prioritas utama sekarang adalah rantai produk:
@@ -34,21 +35,26 @@ selanjutnya. Setiap butir merujuk file nyata di repo ini.
 
 ## P0 — Yang menghalangi (rantai produk, urutan berlaku)
 
-- [ ] **AI Chief of Staff.** Belum ada sama sekali. Sesi tanya-jawab terstruktur yang menggali
-      kebutuhan user (aturan maksimal 3–5 pertanyaan tajam per putaran) sebelum generate.
-      Ini butir pertama rantai: tanpa kebutuhan yang tergali, prompt tetap satu kalimat dan
-      hasil generate tetap generik. Spesifikasi perilaku ada di
-      `docs/PROJECT_HANDOFF_CONTEXT.md` §5.
-- [ ] **Output PRD + diagram Mermaid (user flow).** Belum ada. Artefak yang dilihat user
-      setelah sesi Chief of Staff; menjadi bahan eksplisit untuk tahap generate. Belum ada
-      dependensi Mermaid di repo — ini menambahkannya.
-- [~] **Generate website end-to-end dengan konten rich.** Pipeline-nya sudah berjalan
-      end-to-end dengan `gpt-6-luna` (generate + revisi terverifikasi lokal), tetapi
-      **kontennya masih miskin**: `WHITELISTED_KINDS` hanya `navbar`, `stat`, `table`, dan
-      `TableBlock` di `apps/editor/src/components/preview/Preview.tsx` merender konstanta
-      `ROWS` yang di-hardcode (baris "Siti Rahmawati", dst.) alih-alih data proyek. Dua
-      pekerjaan: (a) perluas whitelist + renderer (form, card, list, chart) mengikuti resep di
-      `.amanah/atlas/quickstart.md`; (b) alirkan baris tabel dari dokumen proyek.
+- [x] **AI Chief of Staff.** Selesai: `POST /api/v1/interview`, kontrak transcript & brief di
+      `packages/schema/src/interview.ts`, view `Rancangan`. Anggaran **6 panggilan per
+      transcript** (pertanyaan, finalisasi, dan revisi berbagi satu pool). Spesifikasi perilaku:
+      `docs/PROJECT_HANDOFF_CONTEXT.md` §5, checklist: `.amanah/blueprints/ai-chief-of-staff/`.
+- [x] **Output PRD + diagram Mermaid (user flow).** Selesai: PRD 8 seksi (`PrdPanel.tsx`) dan
+      diagram Mermaid yang divalidasi grammar, di-sanitasi DOMPurify, dan dirender lazy sebagai
+      SVG. `brief` juga menggerakkan `/generate`, jadi PRD dan skema berbagi satu baris proyek.
+- [x] **Tahap C: revision guard + simpan wawancara tanpa menimpa generasi.** Selesai: kolom
+      `revision` pada baris proyek, `PUT` menolak `baseRevision` basi dengan `409 PROJECT_STALE`
+      (dilaporkan bersama `currentRevision`), dan `PATCH /projects/:id/interview` menulis hanya
+      `interview` + `brief` sehingga tab yang lama terbuka tidak lagi menimpa `screens` hasil
+      generasi. Editor memakai PATCH untuk transcript, menerima `revision` dari setiap tulisan
+      (termasuk `GET /projects`, yang tadinya menghilangkannya sehingga setiap autosave tidak
+      terjaga), dan menampilkan `saveError` saat tulisan ditolak. Uji: `revision-guard.test.ts`,
+      `useBuilder.test.ts`, `api.test.ts`.
+- [~] **Generate website end-to-end dengan konten rich.** Pipeline sudah end-to-end dengan
+      `gpt-6-luna`, dan **baris tabel kini berasal dari PRD** (`block.rows`, bukan konstanta
+      `ROWS` — konstanta itu sudah dihapus). Yang tersisa: perluas `WHITELISTED_KINDS`
+      (`navbar`, `stat`, `table`) dengan renderer untuk form, card, list, chart, mengikuti resep
+      di `.amanah/atlas/quickstart.md`. Whitelist adalah batas bentuk yang tersisa.
 - [ ] **Integrasi deploy Cloudflare Pages/D1.** `runPublish` di
       `apps/editor/src/store/useBuilder.ts` masih `setTimeout` simulasi. Sambungkan ke API
       Cloudflare sungguhan: satu database D1 per proyek (aturan #4), jangan pernah menaruh data

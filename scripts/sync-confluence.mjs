@@ -98,6 +98,26 @@ const DOCS = [
     title: 'Blueprint — LLM Orchestration (Now)',
     group: 'Blueprint',
   },
+  {
+    file: '.amanah/blueprints/ai-chief-of-staff/what.md',
+    title: 'Blueprint — AI Chief of Staff (What)',
+    group: 'Blueprint',
+  },
+  {
+    file: '.amanah/blueprints/ai-chief-of-staff/how.md',
+    title: 'Blueprint — AI Chief of Staff (How)',
+    group: 'Blueprint',
+  },
+  {
+    file: '.amanah/blueprints/ai-chief-of-staff/now.md',
+    title: 'Blueprint — AI Chief of Staff (Now)',
+    group: 'Blueprint',
+  },
+  {
+    file: 'docs/PROJECT_HANDOFF_CONTEXT.md',
+    title: 'Master Context & Handoff (lintas-AI)',
+    group: 'Handoff',
+  },
 ]
 
 const APPLY = process.argv.includes('--apply')

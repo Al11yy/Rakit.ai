@@ -1,7 +1,7 @@
 # AI-First App Builder for Indonesia — Technology Stack
 
-> **Regenerated from code on 2026-11-18; refreshed 2026-11-24** (model `gpt-6-luna`, 288 tests,
-> auth deferred). Replaces a version that described Express, an in-memory coin ledger, and a
+> **Regenerated from code on 2026-11-18; refreshed 2026-12-01** (model `gpt-6-luna`, 683 tests,
+> auth deferred, Chief of Staff + PRD shipped). Replaces a version that described Express, an in-memory coin ledger, and a
 > `BALANCE_AFTER_REFUND = 128` invariant — none of which exist. Billing is deferred, not
 > cancelled; see `prd_ai_first_app_builder.md`.
 
@@ -18,7 +18,7 @@
 | Contract | Zod `^4.6.7` | **Built** | `packages/schema/src/` |
 | Platform DB | Cloudflare D1 (`rakit-db`) | **Built** | `migrations/`, `repositories/projects.ts` |
 | AI engine | API LLM-Kita, OpenAI-compatible, model `gpt-6-luna` | **Built & verified E2E** | `llm/openai-compatible-client.ts`, `wrangler.toml` |
-| Tests | Vitest `^5.1.0` | **Built** | **288 tests across 17 files** (231 orchestrator + 34 schema + 23 editor) |
+| Tests | Vitest `^5.1.0` | **Built** | **683 tests across 26 files** (388 orchestrator + 139 schema + 156 editor) |
 | E2E harness | Playwright `^1.65.1` | **Built** | `apps/editor/.shots/` |
 | User project DB/compute | D1 + Workers, one per project | **Not built** | `runPublish` is simulated |
 | DDL generation | `packages/generator/` | **Not built** | does not exist |

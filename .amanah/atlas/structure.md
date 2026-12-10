@@ -1,9 +1,9 @@
 # AI-First App Builder for Indonesia — Project Structure & Patterns
 
-> **Regenerated from code on 2026-11-18; refreshed 2026-11-24.** Replaces a version that
+> **Regenerated from code on 2026-11-18; refreshed 2026-12-01.** Replaces a version that
 > described a single-app repo with a coin ledger. The monorepo has three workspaces, an
 > orchestrator on Workers, and D1 persistence. Billing is deferred; auth is deferred in
-> priority. The active model is `gpt-6-luna` and 288 tests pass across 17 files.
+> priority. The active model is `gpt-6-luna` and 683 tests pass across 26 files.
 
 ## Directory Layout (actual)
 
